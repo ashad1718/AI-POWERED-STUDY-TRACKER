@@ -14,7 +14,9 @@ Before initiating the deployment in Vercel, ensure you have gathered the followi
 | `JWT_ACCESS_SECRET` | A secure, random string (e.g., generated with `openssl rand -base64 32`) | Access token signing |
 | `JWT_REFRESH_SECRET` | A secure, random string | Refresh token signing |
 | `GEMINI_API_KEY` | Google Gemini API Key | AI Study Coach & Planner features |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` (or another supported text-generation model) | Gemini model selection |
 | `NODE_ENV` | Set to `production` | Node.js production optimization |
+| `CLIENT_ORIGIN` | `https://ai-powered-study-tracker.vercel.app` | Credentialed production CORS |
 
 ---
 
@@ -32,7 +34,8 @@ In the **Configure Project** window:
 - **Build and Development Settings**:
   - The checked-in `vercel.json` installs the frontend and backend dependencies, generates the Prisma Client, and builds the frontend into `dist/`.
 - **Environment Variables**:
-  - Add all environment variables listed in the checklist above (`DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `GEMINI_API_KEY`, and `NODE_ENV=production`).
+  - On the **backend-serving Vercel project**, add all environment variables listed in the checklist above, including `CLIENT_ORIGIN=https://ai-powered-study-tracker.vercel.app`, `GEMINI_MODEL=gemini-3.5-flash-lite`, and `NODE_ENV=production`, in the **Production** environment.
+  - On the frontend project, set `VITE_API_URL` to the backend API base URL ending in `/api/v1` when the backend is deployed as a separate Vercel project. Do not include a trailing slash.
 
 ### 3. Click Deploy!
 Vercel will:

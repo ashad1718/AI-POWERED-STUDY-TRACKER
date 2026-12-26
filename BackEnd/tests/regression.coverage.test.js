@@ -125,19 +125,20 @@ test('subject controller covers retrieval, creation, update, and soft deletion',
     active: true, isArchived: false, isDeleted: false, order: 0,
     completionThresholdSessions: 3, completionThresholdHours: 5, completionRule: 'first_session',
   };
-  const controller = loadWithStubs('../controllers/subject.controller.js', {
-    '../config/prisma': {
-      prisma: {
-        subject: {
-          findMany: async () => [subject],
-          findUnique: async () => subject,
-          create: async ({ data }) => { calls.create.push(data); return { ...subject, ...data }; },
-          update: async ({ data }) => { calls.update.push(data); return { ...subject, ...data }; },
-        },
-        semester: { findFirst: async () => ({ id: 'semester-a' }) },
-        chapter: { updateMany: async (args) => { calls.chapterUpdate.push(args); return { count: 2 }; } },
-      },
+  const prisma = {
+    subject: {
+      findMany: async () => [subject],
+      findFirst: async ({ where }) => where.id === subject.id && where.userId === subject.userId && where.isDeleted === false ? subject : null,
+      create: async ({ data }) => { calls.create.push(data); return { ...subject, ...data }; },
+      update: async ({ data }) => { calls.update.push(data); return { ...subject, ...data }; },
     },
+    semester: { findFirst: async () => ({ id: 'semester-a' }) },
+    chapter: { updateMany: async (args) => { calls.chapterUpdate.push(args); return { count: 2 }; } },
+  };
+  prisma.$transaction = async (callback) => callback(prisma);
+
+  const controller = loadWithStubs('../controllers/subject.controller.js', {
+    '../config/prisma': { prisma },
   });
 
   const listed = await invoke(controller.getSubjects, userRequest({}, { query: { active: true } }));
@@ -221,7 +222,7 @@ test('manual chapter completion is preserved while actual time is refreshed', as
         session: { findMany: async () => [{ duration: 30 }] },
       },
     },
-    '../services/achievement.service': { checkAndUnlockAchievements: async () => {} },
+    './achievement.service': { checkAndUnlockAchievements: async () => {} },
   });
 
   await service.checkAndUpdateChapterAutoCompletion('user-a', 'subject-a', 'chapter-a');
@@ -231,27 +232,28 @@ test('manual chapter completion is preserved while actual time is refreshed', as
 
 test('semester setup archives prior subjects and creates trimmed linked subjects', async () => {
   const calls = { semesterUpdates: [], subjectUpdates: [], subjects: [] };
-  const controller = loadWithStubs('../controllers/semester.controller.js', {
-    '../config/prisma': {
-      prisma: {
-        semester: {
-          updateMany: async (args) => calls.semesterUpdates.push(args),
-          create: async ({ data }) => ({ id: 'semester-new', ...data }),
-        },
-        subject: {
-          updateMany: async (args) => calls.subjectUpdates.push(args),
-          create: async ({ data }) => {
-            calls.subjects.push(data);
-            return {
-              id: `subject-${calls.subjects.length}`,
-              completionThresholdSessions: 3,
-              completionThresholdHours: 5,
-              ...data,
-            };
-          },
-        },
+  const prisma = {
+    semester: {
+      updateMany: async (args) => calls.semesterUpdates.push(args),
+      create: async ({ data }) => ({ id: 'semester-new', ...data }),
+    },
+    subject: {
+      updateMany: async (args) => calls.subjectUpdates.push(args),
+      create: async ({ data }) => {
+        calls.subjects.push(data);
+        return {
+          id: `subject-${calls.subjects.length}`,
+          completionThresholdSessions: 3,
+          completionThresholdHours: 5,
+          ...data,
+        };
       },
     },
+  };
+  prisma.$transaction = async (callback) => callback(prisma);
+
+  const controller = loadWithStubs('../controllers/semester.controller.js', {
+    '../config/prisma': { prisma },
   });
 
   const result = await invoke(controller.setupNewSemester, userRequest({
@@ -355,15 +357,16 @@ test('weekly statistics aggregate only the requested Monday-Sunday range', async
 
 test('achievement retrieval marks new awards notified and returns definitions', async () => {
   const updates = [];
-  const controller = loadWithStubs('../controllers/achievement.controller.js', {
-    '../config/prisma': {
-      prisma: {
-        achievement: {
-          findMany: async () => [{ id: 'achievement-a', slug: 'first-session', notified: false, createdAt: '2027-01-01' }],
-          updateMany: async (args) => updates.push(args),
-        },
-      },
+  const prisma = {
+    achievement: {
+      findMany: async () => [{ id: 'achievement-a', slug: 'first-session', notified: false, createdAt: '2027-01-01' }],
+      updateMany: async (args) => { updates.push(args); return { count: 1 }; },
     },
+  };
+  prisma.$transaction = async (callback) => callback(prisma);
+
+  const controller = loadWithStubs('../controllers/achievement.controller.js', {
+    '../config/prisma': { prisma },
   });
 
   const result = await invoke(controller.getAchievements, userRequest());

@@ -54,34 +54,35 @@ const ownChapter = { id: chapterId, userId, subjectId, name: 'Scheduling' };
 
 const makeSessionController = ({ subject = ownSubject, chapter = ownChapter } = {}) => {
   const calls = { create: [], subjects: [], chapters: [] };
-  const controller = loadWithStubs('../controllers/session.controller.js', {
-    '../config/prisma': {
-      prisma: {
-        semester: {
-          findFirst: async () => activeSemester,
-        },
-        subject: {
-          findFirst: async (args) => {
-            calls.subjects.push(args);
-            return subject;
-          },
-        },
-        chapter: {
-          findFirst: async (args) => {
-            calls.chapters.push(args);
-            return chapter;
-          },
-        },
-        session: {
-          create: async ({ data }) => {
-            calls.create.push(data);
-            return { id: 'session-a', ...data };
-          },
-        },
+  const prisma = {
+    semester: {
+      findFirst: async () => activeSemester,
+    },
+    subject: {
+      findFirst: async (args) => {
+        calls.subjects.push(args);
+        return subject;
       },
     },
+    chapter: {
+      findFirst: async (args) => {
+        calls.chapters.push(args);
+        return chapter;
+      },
+    },
+    session: {
+      create: async ({ data }) => {
+        calls.create.push(data);
+        return { id: 'session-a', ...data };
+      },
+    },
+  };
+  prisma.$transaction = async (callback) => callback(prisma);
+
+  const controller = loadWithStubs('../controllers/session.controller.js', {
+    '../config/prisma': { prisma },
     '../services/achievement.service': {
-      checkAndUnlockAchievements: () => undefined,
+      checkAndUnlockAchievements: async () => undefined,
     },
     '../services/chapterCompletion.service': {
       checkAndUpdateChapterAutoCompletion: async () => undefined,
