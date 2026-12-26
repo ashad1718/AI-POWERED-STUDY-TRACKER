@@ -16,6 +16,7 @@ const getGeminiBaseURL = () => {
 const geminiApi = axios.create({
   baseURL:         getGeminiBaseURL(),
   withCredentials: true,
+  timeout:         30000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -31,6 +32,7 @@ geminiApi.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    if (!originalRequest) return Promise.reject(error);
 
     if (
       error.response?.status === 401 &&
@@ -53,6 +55,6 @@ geminiApi.interceptors.response.use(
 );
 
 export const geminiAPI = {
-  analyze: () => geminiApi.post('/ai/analyze'),
-  chat: (message) => geminiApi.post('/ai/chat', { message }),
+  analyze: (config) => geminiApi.post('/ai/analyze', undefined, config),
+  chat: (message, config) => geminiApi.post('/ai/chat', { message }, config),
 };

@@ -1,4 +1,3 @@
-import React, { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 
 /**
@@ -16,7 +15,6 @@ const AIScoreRing = ({
   score  = 0,
   label  = 'Score',
   color  = '#6C63FF',
-  color2 = '#00E5FF',
   size   = 120,
   delay  = 0,
 }) => {

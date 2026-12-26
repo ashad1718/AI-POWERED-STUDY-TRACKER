@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { 
   Play, 
@@ -34,22 +34,26 @@ const AchievementsPage = () => {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchAchievements = async () => {
       try {
-        const { data } = await achievementAPI.getAll();
+        const { data } = await achievementAPI.getAll({ signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (data?.success) {
           setAchievements(data.data.achievements || []);
         } else {
           setError('Failed to load achievements.');
         }
       } catch (err) {
+        if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
         console.error('Error fetching achievements');
         setError('Error connecting to achievements server.');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
-    fetchAchievements();
+    void fetchAchievements();
+    return () => controller.abort();
   }, []);
 
   const totalEarned = achievements.filter(a => a.earned).length;

@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { 
   Plus, Trash2, Archive, RefreshCw, ArrowUp, ArrowDown, 
-  Edit2, Check, X, BookOpen, Clock, AlertCircle, Sparkles, ChevronDown 
+  Edit2, Check, X, BookOpen, Clock, AlertCircle, ChevronDown
 } from 'lucide-react';
 import GlassCard from '../components/GlassCard';
 import { subjectAPI, semesterAPI } from '../services/api';
@@ -30,17 +30,23 @@ const SubjectManagerPage = () => {
   const [editSessions, setEditSessions] = useState('3');
   const [editHours, setEditHours] = useState('5');
   const [editRule, setEditRule] = useState('first_session');
+  const requestControllerRef = useRef(null);
 
   const fetchSubjects = async () => {
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setLoading(true);
     setError('');
     try {
-      const res = await subjectAPI.getAll();
+      const res = await subjectAPI.getAll(undefined, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setSubjects(res.data.data.subjects || []);
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       setError(err.response?.data?.error?.message || 'Failed to fetch subjects.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -51,15 +57,20 @@ const SubjectManagerPage = () => {
         if (res.data?.success) {
           setSemesterExists(res.data.data.semesterExists);
         }
-      } catch (err) {
+      } catch {
         console.error('Failed to verify semester existence');
       } finally {
         setSemesterLoading(false);
       }
     };
-    checkSemester();
-    fetchSubjects();
+    const timer = window.setTimeout(() => {
+      void checkSemester();
+      void fetchSubjects();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
+
+  useEffect(() => () => requestControllerRef.current?.abort(), []);
 
   const handleAddSubject = async (e) => {
     e.preventDefault();
@@ -169,7 +180,7 @@ const SubjectManagerPage = () => {
         subjectAPI.update(list[index]._id, { order: index }),
         subjectAPI.update(list[targetIndex]._id, { order: targetIndex })
       ]);
-    } catch (err) {
+    } catch {
       console.error('Failed to save order change');
       // Revert if API fails
       fetchSubjects();
@@ -239,8 +250,8 @@ const SubjectManagerPage = () => {
               <form onSubmit={handleAddSubject} className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="space-y-1 md:col-span-1">
-                    <label className="text-xs text-gray-400">Subject Name</label>
-                    <input
+                     <label htmlFor="new-subject-name" className="text-xs text-gray-400">Subject Name</label>
+                      <input id="new-subject-name"
                       type="text"
                       placeholder="e.g. Database Systems"
                       value={newSubName}
@@ -250,9 +261,9 @@ const SubjectManagerPage = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-400">Completion Rule</label>
+                     <label htmlFor="new-subject-rule" className="text-xs text-gray-400">Completion Rule</label>
                     <div className="relative">
-                      <select
+                       <select id="new-subject-rule"
                         value={newSubRule}
                         onChange={(e) => setNewSubRule(e.target.value)}
                         className="w-full px-4 pr-10 py-2.5 rounded-xl bg-[#162033] border border-white/10 text-white focus:outline-none focus:border-[#5EEAD4] text-sm appearance-none cursor-pointer"
@@ -267,8 +278,8 @@ const SubjectManagerPage = () => {
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-400">Threshold (Sessions)</label>
-                    <input
+                     <label htmlFor="new-subject-sessions" className="text-xs text-gray-400">Threshold (Sessions)</label>
+                     <input id="new-subject-sessions"
                       type="number"
                       min="1"
                       value={newSubSessions}
@@ -278,8 +289,8 @@ const SubjectManagerPage = () => {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-xs text-gray-400">Threshold (Hours)</label>
-                    <input
+                     <label htmlFor="new-subject-hours" className="text-xs text-gray-400">Threshold (Hours)</label>
+                     <input id="new-subject-hours"
                       type="number"
                       min="0.1"
                       step="0.1"
@@ -317,6 +328,7 @@ const SubjectManagerPage = () => {
           <h2 className="text-xl font-bold text-white">Your Subject List</h2>
           <button 
             onClick={fetchSubjects} 
+            aria-label="Refresh subjects"
             className="p-2 rounded-lg bg-white/5 text-gray-400 hover:text-white transition-colors"
           >
             <RefreshCw className="w-4 h-4" />
@@ -353,15 +365,17 @@ const SubjectManagerPage = () => {
                     {/* Reorder Buttons */}
                     {!isEditing && (
                       <div className="flex md:flex-col gap-1 items-center justify-start">
-                        <button
-                          onClick={() => handleMoveOrder(index, -1)}
+                         <button
+                           onClick={() => handleMoveOrder(index, -1)}
+                           aria-label={`Move ${sub.name} up`}
                           disabled={index === 0}
                           className="p-1 rounded bg-white/5 text-gray-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none"
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          onClick={() => handleMoveOrder(index, 1)}
+                         <button
+                           onClick={() => handleMoveOrder(index, 1)}
+                           aria-label={`Move ${sub.name} down`}
                           disabled={index === subjects.length - 1}
                           className="p-1 rounded bg-white/5 text-gray-400 hover:text-white disabled:opacity-30 disabled:pointer-events-none"
                         >

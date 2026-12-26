@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import gsap from 'gsap';
@@ -11,24 +11,42 @@ import BlobBackground   from './components/BlobBackground';
 import Navbar           from './components/Navbar';
 import Footer           from './components/Footer';
 
-import LandingPage      from './pages/LandingPage';
-import LoginPage        from './pages/LoginPage';
-import RegisterPage     from './pages/RegisterPage';
-import Dashboard        from './pages/Dashboard';
-import StudySessionPage from './pages/StudySessionPage';
-import ProfilePage      from './pages/ProfilePage';
-import AICoachPage      from './pages/AICoachPage';
-import SubjectManagerPage from './pages/SubjectManagerPage';
-import ChapterManagerPage from './pages/ChapterManagerPage';
-import SemesterSetupPage  from './pages/SemesterSetupPage';
-import ForgotPasswordPage from './pages/ForgotPasswordPage';
-import VerifyOTPPage      from './pages/VerifyOTPPage';
-import ResetPasswordPage  from './pages/ResetPasswordPage';
-import AchievementsPage   from './pages/AchievementsPage';
-
 import { useAuth }      from './hooks/useAuth';
-import { userAPI, authAPI, refreshAccessToken, achievementAPI } from './services/api';
+import { authAPI, refreshAccessToken, achievementAPI } from './services/api';
 import { ThemeProvider } from './context/ThemeContext';
+import { clearAuthStorage, getStoredUser } from './utils/authStorage';
+
+const LandingPage = lazy(() => import('./pages/LandingPage.jsx'));
+const LoginPage = lazy(() => import('./pages/LoginPage.jsx'));
+const RegisterPage = lazy(() => import('./pages/RegisterPage.jsx'));
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+const StudySessionPage = lazy(() => import('./pages/StudySessionPage.jsx'));
+const ProfilePage = lazy(() => import('./pages/ProfilePage.jsx'));
+const AICoachPage = lazy(() => import('./pages/AICoachPage.jsx'));
+const SubjectManagerPage = lazy(() => import('./pages/SubjectManagerPage.jsx'));
+const ChapterManagerPage = lazy(() => import('./pages/ChapterManagerPage.jsx'));
+const SemesterSetupPage = lazy(() => import('./pages/SemesterSetupPage.jsx'));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage.jsx'));
+const VerifyOTPPage = lazy(() => import('./pages/VerifyOTPPage.jsx'));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage.jsx'));
+const AchievementsPage = lazy(() => import('./pages/AchievementsPage.jsx'));
+
+export const ACHIEVEMENT_POLL_INTERVAL_MS = 60000;
+
+const RouteLoading = () => (
+  <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-live="polite">
+    <span className="w-10 h-10 border-4 border-secondary border-t-transparent rounded-full animate-spin" />
+    <span className="sr-only">Loading page…</span>
+  </div>
+);
+
+const PrivateRoute = ({ isLoggedIn, children }) => (
+  isLoggedIn ? children : <Navigate to="/login" replace />
+);
+
+const PublicRoute = ({ isLoggedIn, children }) => (
+  !isLoggedIn ? children : <Navigate to="/dashboard" replace />
+);
 
 const AppContent = () => {
   const location = useLocation();
@@ -37,10 +55,7 @@ const AppContent = () => {
   const [isLoggedIn, setIsLoggedIn] = useState(() => {
     return !!localStorage.getItem('accessToken');
   });
-  const [user, setUser] = useState(() => {
-    const stored = localStorage.getItem('user');
-    return stored ? JSON.parse(stored) : null;
-  });
+  const [user, setUser] = useState(getStoredUser);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
 
   const { login, register, logout } = useAuth(setIsLoggedIn, setUser);
@@ -64,9 +79,12 @@ const AppContent = () => {
           console.log('[AUTH] Session Restored');
           setUser(verifiedUser);
           setIsLoggedIn(true);
-        } catch (err) {
+        } catch {
           console.warn('[AUTH] Startup token verification failed. Attempting refresh recovery...');
           try {
+            if (!localStorage.getItem('accessToken')) {
+              throw new Error('Session refresh was already rejected');
+            }
             const newToken = await refreshAccessToken();
             if (newToken) {
               const res = await authAPI.getMe();
@@ -78,10 +96,9 @@ const AppContent = () => {
             } else {
               throw new Error('Refresh token did not return a new access token');
             }
-          } catch (refreshErr) {
+          } catch {
             console.error('[AUTH] Startup session verification and refresh both failed. Clearing session.');
-            localStorage.removeItem('accessToken');
-            localStorage.removeItem('user');
+            clearAuthStorage();
             setUser(null);
             setIsLoggedIn(false);
           }
@@ -101,8 +118,9 @@ const AppContent = () => {
             setUser(null);
             setIsLoggedIn(false);
           }
-        } catch (refreshErr) {
+        } catch {
           console.log('[AUTH] No active session found on startup.');
+          clearAuthStorage();
           setUser(null);
           setIsLoggedIn(false);
         }
@@ -140,7 +158,7 @@ const AppContent = () => {
     gsap.ticker.add(rafTicker);
     gsap.ticker.lagSmoothing(0);
     return () => { lenis.destroy(); gsap.ticker.remove(rafTicker); };
-  }, [location.pathname]);
+  }, []);
 
   // ─── Sync user to localStorage when it changes ────────────────────────────
   useEffect(() => {
@@ -159,21 +177,46 @@ const AppContent = () => {
   }, [location]);
 
   const [toasts, setToasts] = useState([]);
-
-  const addToast = (toast) => {
-    const id = Date.now();
-    setToasts((prev) => [...prev, { ...toast, id }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 6000);
-  };
+  const toastIdRef = useRef(0);
+  const toastTimeoutsRef = useRef(new Set());
 
   useEffect(() => {
-    if (!isLoggedIn) return;
+    const timeouts = toastTimeoutsRef.current;
+    return () => {
+      timeouts.forEach((timerId) => clearTimeout(timerId));
+      timeouts.clear();
+    };
+  }, []);
+
+  const addToast = useCallback((toast) => {
+    toastIdRef.current += 1;
+    const id = `${Date.now()}-${toastIdRef.current}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    const timerId = setTimeout(() => {
+      toastTimeoutsRef.current.delete(timerId);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 6000);
+    toastTimeoutsRef.current.add(timerId);
+  }, []);
+
+  useEffect(() => {
+    if (!isLoggedIn) return undefined;
+
+    let isActive = true;
+    let inFlightController = null;
 
     const checkAchievements = async () => {
+      if (!isActive || document.visibilityState === 'hidden' || inFlightController) {
+        return;
+      }
+
+      const controller = new AbortController();
+      inFlightController = controller;
+
       try {
-        const { data } = await achievementAPI.getAll();
+        const { data } = await achievementAPI.getAll({ signal: controller.signal });
+        if (!isActive || controller.signal.aborted) return;
+
         if (data?.success && data?.data?.newlyUnlocked && data.data.newlyUnlocked.length > 0) {
           data.data.newlyUnlocked.forEach((ach) => {
             addToast({
@@ -184,25 +227,47 @@ const AppContent = () => {
           });
         }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          err?.name === 'AbortError' ||
+          err?.name === 'CanceledError' ||
+          err?.code === 'ERR_CANCELED'
+        ) {
+          return;
+        }
         console.warn('[ACHIEVEMENTS] Failed to poll achievements');
+      } finally {
+        if (inFlightController === controller) {
+          inFlightController = null;
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkAchievements();
       }
     };
 
     checkAchievements();
-    const interval = setInterval(checkAchievements, 12000);
-    return () => clearInterval(interval);
-  }, [isLoggedIn]);
+    const interval = setInterval(checkAchievements, ACHIEVEMENT_POLL_INTERVAL_MS);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isActive = false;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (inFlightController) {
+        inFlightController.abort();
+        inFlightController = null;
+      }
+    };
+  }, [isLoggedIn, addToast]);
 
   const isDashboardRoute = [
     '/dashboard', '/study-session', '/profile', '/ai-coach',
     '/subjects', '/chapters', '/semester-setup', '/achievements'
   ].includes(location.pathname);
-
-  const PrivateRoute = ({ children }) =>
-    isLoggedIn ? children : <Navigate to="/login" replace />;
-
-  const PublicRoute = ({ children }) =>
-    !isLoggedIn ? children : <Navigate to="/dashboard" replace />;
 
   // Render loading screen while verifying credentials
   if (isAuthLoading) {
@@ -235,28 +300,30 @@ const AppContent = () => {
         
         <main className={`flex-grow w-full ${isDashboardRoute ? 'pt-28 pb-12 px-4 md:px-8 max-w-7xl mx-auto' : ''}`}>
           <AnimatePresence mode="wait">
-            <Routes location={location} key={location.pathname}>
+            <Suspense fallback={<RouteLoading />}>
+              <Routes location={location} key={location.pathname}>
               {/* Public/Landing Routes */}
               <Route path="/" element={<LandingPage />} />
-              <Route path="/login"    element={<PublicRoute><LoginPage    handleLogin={login}    /></PublicRoute>} />
-              <Route path="/register" element={<PublicRoute><RegisterPage handleLogin={register} /></PublicRoute>} />
-              <Route path="/forgot-password" element={<PublicRoute><ForgotPasswordPage /></PublicRoute>} />
-              <Route path="/verify-otp"      element={<PublicRoute><VerifyOTPPage /></PublicRoute>} />
-              <Route path="/reset-password"  element={<PublicRoute><ResetPasswordPage /></PublicRoute>} />
+              <Route path="/login"    element={<PublicRoute isLoggedIn={isLoggedIn}><LoginPage    handleLogin={login}    /></PublicRoute>} />
+              <Route path="/register" element={<PublicRoute isLoggedIn={isLoggedIn}><RegisterPage handleLogin={register} /></PublicRoute>} />
+              <Route path="/forgot-password" element={<PublicRoute isLoggedIn={isLoggedIn}><ForgotPasswordPage /></PublicRoute>} />
+              <Route path="/verify-otp"      element={<PublicRoute isLoggedIn={isLoggedIn}><VerifyOTPPage /></PublicRoute>} />
+              <Route path="/reset-password"  element={<PublicRoute isLoggedIn={isLoggedIn}><ResetPasswordPage /></PublicRoute>} />
               
               {/* Private Dashboard/App Routes */}
-              <Route path="/dashboard"    element={<PrivateRoute><Dashboard        user={user} /></PrivateRoute>} />
-              <Route path="/study-session"element={<PrivateRoute><StudySessionPage /></PrivateRoute>} />
-              <Route path="/ai-coach"     element={<PrivateRoute><AICoachPage      user={user} /></PrivateRoute>} />
-              <Route path="/profile"      element={<PrivateRoute><ProfilePage      user={user} /></PrivateRoute>} />
-              <Route path="/subjects"     element={<PrivateRoute><SubjectManagerPage /></PrivateRoute>} />
-              <Route path="/chapters"     element={<PrivateRoute><ChapterManagerPage /></PrivateRoute>} />
-              <Route path="/semester-setup"element={<PrivateRoute><SemesterSetupPage /></PrivateRoute>} />
-              <Route path="/achievements" element={<PrivateRoute><AchievementsPage /></PrivateRoute>} />
+              <Route path="/dashboard"    element={<PrivateRoute isLoggedIn={isLoggedIn}><Dashboard        user={user} /></PrivateRoute>} />
+              <Route path="/study-session"element={<PrivateRoute isLoggedIn={isLoggedIn}><StudySessionPage /></PrivateRoute>} />
+              <Route path="/ai-coach"     element={<PrivateRoute isLoggedIn={isLoggedIn}><AICoachPage key={user?.id || user?._id || user?.email} user={user} /></PrivateRoute>} />
+              <Route path="/profile"      element={<PrivateRoute isLoggedIn={isLoggedIn}><ProfilePage      user={user} /></PrivateRoute>} />
+              <Route path="/subjects"     element={<PrivateRoute isLoggedIn={isLoggedIn}><SubjectManagerPage /></PrivateRoute>} />
+              <Route path="/chapters"     element={<PrivateRoute isLoggedIn={isLoggedIn}><ChapterManagerPage /></PrivateRoute>} />
+              <Route path="/semester-setup"element={<PrivateRoute isLoggedIn={isLoggedIn}><SemesterSetupPage /></PrivateRoute>} />
+              <Route path="/achievements" element={<PrivateRoute isLoggedIn={isLoggedIn}><AchievementsPage /></PrivateRoute>} />
               
               {/* Fallback */}
               <Route path="*" element={<Navigate to={isLoggedIn ? "/dashboard" : "/"} replace />} />
-            </Routes>
+              </Routes>
+            </Suspense>
           </AnimatePresence>
         </main>
         
@@ -291,6 +358,7 @@ const AppContent = () => {
                 </div>
                 <button
                   onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+                  aria-label="Dismiss notification"
                   className="text-text-secondary hover:text-text-primary transition-colors text-xs font-semibold p-1"
                 >
                   ✕

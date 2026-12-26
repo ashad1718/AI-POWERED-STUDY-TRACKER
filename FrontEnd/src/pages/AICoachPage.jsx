@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Send, Sparkles, AlertCircle, Bot, User, Trash2,
-  Brain, HelpCircle, ArrowRight, BookOpen, ArrowDown
+  Send, AlertCircle, Bot, User, Trash2,
+  Brain, ArrowRight, ArrowDown
 } from 'lucide-react';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
@@ -10,6 +10,14 @@ import { geminiAPI } from '../services/geminiApi';
 import { useGeminiAnalysis } from '../hooks/useGeminiAnalysis';
 import AICoachCard from '../components/AICoachCard';
 import GlassCard from '../components/GlassCard';
+import { getUserScopedStorageKey } from '../utils/authStorage';
+
+const createInitialMessage = (user) => ({
+  id: 'initial',
+  sender: 'ai',
+  text: `Hello ${user?.name || 'Scholar'}! 👋 I am your interactive AI Study Coach. I can analyze your study sessions and help you optimize your focus. Ask me anything, or try one of the quick suggestions below!`,
+  timestamp: new Date().toISOString(),
+});
 
 const AICoachPage = ({ user }) => {
   const containerRef = useRef(null);
@@ -30,24 +38,28 @@ const AICoachPage = ({ user }) => {
 
   // Chat State
   const [messages, setMessages] = useState(() => {
-    const saved = localStorage.getItem('ai_coach_messages');
-    return saved ? JSON.parse(saved) : [
-      {
-        id: 'initial',
-        sender: 'ai',
-        text: `Hello ${user?.name || 'Scholar'}! 👋 I am your interactive AI Study Coach. I can analyze your study sessions and help you optimize your focus. Ask me anything, or try one of the quick suggestions below!`,
-        timestamp: new Date().toISOString()
-      }
-    ];
+    const storageKey = getUserScopedStorageKey(user);
+    if (!storageKey) return [createInitialMessage(user)];
+    try {
+      const saved = localStorage.getItem(storageKey);
+      return saved ? JSON.parse(saved) : [createInitialMessage(user)];
+    } catch {
+      localStorage.removeItem(storageKey);
+      return [createInitialMessage(user)];
+    }
   });
   const [inputText, setInputText] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState('');
+  const chatControllerRef = useRef(null);
+
+  useEffect(() => () => chatControllerRef.current?.abort(), []);
 
   // Persist messages
   useEffect(() => {
-    localStorage.setItem('ai_coach_messages', JSON.stringify(messages));
-  }, [messages]);
+    const storageKey = getUserScopedStorageKey(user);
+    if (storageKey) localStorage.setItem(storageKey, JSON.stringify(messages));
+  }, [messages, user]);
 
   // Trigger initial analysis if not already done
   useEffect(() => {
@@ -106,6 +118,8 @@ const AICoachPage = ({ user }) => {
     );
   }, { scope: containerRef });
 
+  const messageIdRef = useRef(0);
+
   const handleSendMessage = async (textToSend) => {
     const text = textToSend || inputText;
     if (!text.trim() || chatLoading) return;
@@ -115,27 +129,30 @@ const AICoachPage = ({ user }) => {
 
     // Add user message
     const userMsg = {
-      id: `user-${Date.now()}`,
+      id: `user-${messageIdRef.current++}`,
       sender: 'user',
       text: text.trim(),
       timestamp: new Date().toISOString()
     };
     setMessages(prev => [...prev, userMsg]);
     setChatLoading(true);
+    const controller = new AbortController();
+    chatControllerRef.current = controller;
     setTimeout(() => scrollToBottom('smooth'), 50);
 
     try {
-      const res = await geminiAPI.chat(text.trim());
+      const res = await geminiAPI.chat(text.trim(), { signal: controller.signal });
       const replyText = res.data.data.response;
 
       const aiMsg = {
-        id: `ai-${Date.now()}`,
+        id: `ai-${messageIdRef.current++}`,
         sender: 'ai',
         text: replyText,
         timestamp: res.data.data.timestamp || new Date().toISOString()
       };
       setMessages(prev => [...prev, aiMsg]);
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       console.error('[AI COACH] Request failed');
       setChatError(
         err.response?.data?.error?.message || 
@@ -143,22 +160,16 @@ const AICoachPage = ({ user }) => {
         'Could not get response from AI Coach. Please try again.'
       );
     } finally {
-      setChatLoading(false);
+      if (!controller.signal.aborted) setChatLoading(false);
     }
   };
 
   const clearChat = () => {
     if (window.confirm('Are you sure you want to clear your conversation history?')) {
-      const initial = [
-        {
-          id: 'initial',
-          sender: 'ai',
-          text: `Hello ${user?.name || 'Scholar'}! 👋 I am your interactive AI Study Coach. I can analyze your study sessions and help you optimize your focus. Ask me anything, or try one of the quick suggestions below!`,
-          timestamp: new Date().toISOString()
-        }
-      ];
+      const initial = [createInitialMessage(user)];
       setMessages(initial);
-      localStorage.setItem('ai_coach_messages', JSON.stringify(initial));
+      const storageKey = getUserScopedStorageKey(user);
+      if (storageKey) localStorage.setItem(storageKey, JSON.stringify(initial));
     }
   };
 
@@ -229,6 +240,7 @@ const AICoachPage = ({ user }) => {
                 <button
                   onClick={clearChat}
                   title="Clear chat history"
+                  aria-label="Clear chat history"
                   className="p-1.5 rounded-lg border border-white/10 text-gray-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -325,6 +337,7 @@ const AICoachPage = ({ user }) => {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: 10, scale: 0.9 }}
                   onClick={() => scrollToBottom('smooth')}
+                  aria-label="Scroll to latest message"
                   className="absolute bottom-36 right-6 px-4 py-2.5 rounded-full bg-gradient-to-tr from-[#6EA8FE] to-[#5EEAD4] text-[#070B14] shadow-xl hover:shadow-[0_0_20px_rgba(94,234,212,0.45)] hover:scale-105 transition-all z-20 flex items-center gap-2 text-xs font-bold border border-white/20 cursor-pointer"
                 >
                   <ArrowDown className="w-4 h-4" />
@@ -364,6 +377,7 @@ const AICoachPage = ({ user }) => {
             >
               <input
                 type="text"
+                aria-label="Message for AI Coach"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 placeholder="Ask AI Coach about your studies, syllabus forecast, or priority goals..."

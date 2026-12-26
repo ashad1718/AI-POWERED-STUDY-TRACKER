@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Calendar, Trash2, Edit2, Check, X, AlertTriangle, Play, Sparkles, AlertCircle, Clock } from 'lucide-react';
+import { useState } from 'react';
+import { Calendar, Trash2, Edit2, Check, X, Sparkles, AlertCircle, Clock } from 'lucide-react';
 import { examAPI } from '../services/api';
 
 const RiskBadge = ({ level }) => {
@@ -53,7 +52,7 @@ const ExamPredictorSection = ({ data, onRefresh }) => {
       }
       onRefresh(); // refresh parent dashboard data
       handleCancel();
-    } catch (err) {
+    } catch {
       console.error('Failed to save exam date');
       alert('Failed to save exam date. Please try again.');
     } finally {
@@ -67,7 +66,7 @@ const ExamPredictorSection = ({ data, onRefresh }) => {
     try {
       await examAPI.remove(examId);
       onRefresh();
-    } catch (err) {
+    } catch {
       console.error('Failed to delete exam date');
       alert('Failed to delete exam date.');
     } finally {
@@ -197,12 +196,14 @@ const ExamPredictorSection = ({ data, onRefresh }) => {
                                 <>
                                   <button
                                     onClick={() => handleEditClick(sub.subjectId, sub.examDate)}
+                                    aria-label={`Edit exam date for ${sub.name}`}
                                     className="p-1 rounded bg-white/5 border border-white/5 text-gray-400 hover:text-white transition-all cursor-pointer"
                                   >
                                     <Edit2 className="w-3 h-3" />
                                   </button>
                                   <button
                                     onClick={() => handleDelete(sub.examId)}
+                                    aria-label={`Delete exam date for ${sub.name}`}
                                     className="p-1 rounded bg-red-500/10 border border-red-500/10 text-red-400 hover:bg-red-500/20 transition-all cursor-pointer"
                                   >
                                     <Trash2 className="w-3 h-3" />
@@ -211,6 +212,7 @@ const ExamPredictorSection = ({ data, onRefresh }) => {
                               ) : (
                                 <button
                                   onClick={() => handleEditClick(sub.subjectId, null)}
+                                  aria-label={`Set exam date for ${sub.name}`}
                                   className="px-2 py-1 rounded bg-[#5EEAD4]/10 border border-[#5EEAD4]/20 text-[#5EEAD4] font-bold text-[10px] hover:bg-[#5EEAD4]/20 transition-all cursor-pointer"
                                 >
                                   Set Date

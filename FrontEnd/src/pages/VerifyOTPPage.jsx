@@ -34,17 +34,16 @@ const VerifyOTPPage = () => {
     return () => window.clearInterval(timer);
   }, [countdown]);
 
-  useEffect(() => {
-    // Auto focus first input on mount
-    setTimeout(() => {
-      focusInput(0);
-    }, 100);
-  }, []);
-
-  const focusInput = (index) => {
+  function focusInput(index) {
     inputRefs.current[index]?.focus();
     inputRefs.current[index]?.select();
-  };
+  }
+
+  useEffect(() => {
+    // Auto focus first input on mount
+    const timer = window.setTimeout(() => focusInput(0), 100);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const setOtpFromString = (value, startIndex = 0) => {
     const numbers = value.replace(/\D/g, '').slice(0, OTP_LENGTH - startIndex).split('');

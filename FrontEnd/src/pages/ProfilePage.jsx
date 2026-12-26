@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
 import {
-  User, Mail, MapPin, Calendar, Shield,
+  Mail, MapPin, Calendar, Shield,
   Award, Zap, Clock, Brain, CheckCircle, AlertCircle,
   Plus, Edit, Trash2, ArrowUp, ArrowDown, X, Save, BookOpen
 } from 'lucide-react';
@@ -28,31 +28,40 @@ const ProfilePage = ({ user = {} }) => {
   const [editingName, setEditingName] = useState('');
   const [editingThreshold, setEditingThreshold] = useState(15);
   const [subActionLoading, setSubActionLoading] = useState(false);
+  const requestControllerRef = useRef(null);
 
   const fetchData = async () => {
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setLoading(true);
     try {
       const [achRes, ovRes, subRes] = await Promise.all([
-        achievementAPI.getAll(),
-        statsAPI.overview(),
-        subjectAPI.getAll(),
+        achievementAPI.getAll({ signal: controller.signal }),
+        statsAPI.overview({ signal: controller.signal }),
+        subjectAPI.getAll(undefined, { signal: controller.signal }),
       ]);
+      if (controller.signal.aborted) return;
       setAchievements(achRes.data.data.achievements);
       setOverview(ovRes.data.data);
       // Sort subjects by order property
       const fetchedSubjects = subRes.data.data.subjects || [];
       setSubjects(fetchedSubjects.sort((a, b) => (a.order || 0) - (b.order || 0)));
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       setError('Failed to load profile data.');
       console.error('Failed to load profile data');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchData();
+    const timer = window.setTimeout(() => void fetchData(), 0);
+    return () => window.clearTimeout(timer);
   }, []);
+
+  useEffect(() => () => requestControllerRef.current?.abort(), []);
 
   useGSAP(() => {
     if (!loading) {
@@ -84,7 +93,7 @@ const ProfilePage = ({ user = {} }) => {
       // Refresh subjects
       const subRes = await subjectAPI.getAll();
       setSubjects((subRes.data.data.subjects || []).sort((a, b) => (a.order || 0) - (b.order || 0)));
-    } catch (err) {
+    } catch {
       console.error('Failed to create subject');
       alert('Error creating subject.');
     } finally {
@@ -101,7 +110,7 @@ const ProfilePage = ({ user = {} }) => {
       setSubjects(prev =>
         prev.map(s => s._id === sub._id ? { ...s, active: !s.active } : s)
       );
-    } catch (err) {
+    } catch {
       console.error('Failed to update active status');
     } finally {
       setSubActionLoading(false);
@@ -130,7 +139,7 @@ const ProfilePage = ({ user = {} }) => {
         prev.map(s => s._id === id ? { ...s, name: editingName, completionThreshold: { sessions: 3, hours: editingThreshold } } : s)
       );
       setEditingSubId(null);
-    } catch (err) {
+    } catch {
       console.error('Failed to update subject');
     } finally {
       setSubActionLoading(false);
@@ -145,7 +154,7 @@ const ProfilePage = ({ user = {} }) => {
     try {
       await subjectAPI.remove(id);
       setSubjects(prev => prev.filter(s => s._id !== id));
-    } catch (err) {
+    } catch {
       console.error('Failed to delete subject');
     } finally {
       setSubActionLoading(false);
@@ -175,7 +184,7 @@ const ProfilePage = ({ user = {} }) => {
       
       // Update local state
       setSubjects(updatedList.map((sub, i) => ({ ...sub, order: i })));
-    } catch (err) {
+    } catch {
       console.error('Failed to reorder subjects');
     } finally {
       setSubActionLoading(false);

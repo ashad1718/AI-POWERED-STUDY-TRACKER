@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Info, HelpCircle } from 'lucide-react';
 import { statsAPI } from '../services/api';
 
 const StudyHeatmap = () => {
@@ -11,22 +10,26 @@ const StudyHeatmap = () => {
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchHeatmap = async () => {
       try {
-        const { data } = await statsAPI.heatmap();
+        const { data } = await statsAPI.heatmap({ signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (data?.success) {
           setHeatmapData(data.data || {});
         } else {
           setError('Failed to fetch consistency heatmap.');
         }
       } catch (err) {
+        if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
         console.error('[HEATMAP FETCH ERROR]');
         setError('Could not establish connection to stats heatmap.');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     };
-    fetchHeatmap();
+    void fetchHeatmap();
+    return () => controller.abort();
   }, []);
 
   // Generate 53 weeks of dates ending today
@@ -46,28 +49,34 @@ const StudyHeatmap = () => {
     return list;
   };
 
-  const days = getHeatmapDays();
-  const weeks = [];
-  for (let i = 0; i < days.length; i += 7) {
-    weeks.push(days.slice(i, i + 7));
-  }
+  const days = useMemo(() => getHeatmapDays(), []);
+  const weeks = useMemo(() => {
+    const result = [];
+    for (let i = 0; i < days.length; i += 7) {
+      result.push(days.slice(i, i + 7));
+    }
+    return result;
+  }, [days]);
 
   // Calculate month labels with column offsets
-  const monthLabels = [];
-  let prevMonth = -1;
-  weeks.forEach((week, colIdx) => {
-    const firstDayOfMonth = week.find(d => d.getDate() <= 7);
-    if (firstDayOfMonth) {
-      const month = firstDayOfMonth.getMonth();
-      if (month !== prevMonth) {
-        monthLabels.push({
-          colIdx,
-          label: firstDayOfMonth.toLocaleString('default', { month: 'short' }),
-        });
-        prevMonth = month;
+  const monthLabels = useMemo(() => {
+    const labels = [];
+    let prevMonth = -1;
+    weeks.forEach((week, colIdx) => {
+      const firstDayOfMonth = week.find(d => d.getDate() <= 7);
+      if (firstDayOfMonth) {
+        const month = firstDayOfMonth.getMonth();
+        if (month !== prevMonth) {
+          labels.push({
+            colIdx,
+            label: firstDayOfMonth.toLocaleString('default', { month: 'short' }),
+          });
+          prevMonth = month;
+        }
       }
-    }
-  });
+    });
+    return labels;
+  }, [weeks]);
 
   const getCellColor = (mins) => {
     if (!mins || mins === 0) return 'bg-white/5 dark:bg-white/5 bg-slate-200/50';
@@ -216,7 +225,9 @@ const StudyHeatmap = () => {
                       const hasCompleted = cellInfo.completedChapters > 0;
 
                       return (
-                        <div
+                        <button
+                          type="button"
+                          aria-label={`${date.toLocaleDateString()}: ${cellInfo.minutes} minutes studied`}
                           key={dayIdx}
                           onMouseEnter={(e) => handleMouseEnter(e, date, cellInfo)}
                           onMouseLeave={handleMouseLeave}

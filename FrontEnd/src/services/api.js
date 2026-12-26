@@ -1,8 +1,11 @@
 import axios from 'axios';
 
-const getBaseURL = () => {
-  if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;
-  if (typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
+export const getApiBaseURL = ({
+  configuredURL = import.meta.env.VITE_API_URL,
+  hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost',
+} = {}) => {
+  if (configuredURL) return configuredURL;
+  if (hostname !== 'localhost') {
     return 'https://ai-powered-study-tracker.vercel.app/api/v1';
   }
   return 'http://localhost:5000/api/v1';
@@ -10,8 +13,9 @@ const getBaseURL = () => {
 
 // ─── Base Instance ─────────────────────────────────────────────────────────────
 const api = axios.create({
-  baseURL:          getBaseURL(),
+  baseURL:          getApiBaseURL(),
   withCredentials:  true,   // sends httpOnly refresh token cookie automatically
+  timeout:          15000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -42,7 +46,7 @@ export const refreshAccessToken = async () => {
   refreshPromise = (async () => {
     try {
       const { data } = await axios.post(
-        `${getBaseURL()}/auth/refresh`,
+        `${getApiBaseURL()}/auth/refresh`,
         {},
         { withCredentials: true }
       );
@@ -70,6 +74,7 @@ api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    if (!originalRequest) return Promise.reject(error);
 
     // Only attempt refresh on 401, and not on the refresh, login, register, or logout endpoints
     if (
@@ -102,7 +107,7 @@ export const authAPI = {
   login:    (data)   => api.post('/auth/login',    data),
   logout:   ()       => api.post('/auth/logout'),
   refresh:  ()       => api.post('/auth/refresh'),
-  getMe:    ()       => api.get('/auth/me'),
+  getMe:    (config) => api.get('/auth/me', config),
   forgotPassword: (data) => api.post('/auth/forgot-password', data),
   verifyOtp:      (data) => api.post('/auth/verify-otp', data),
   resendOtp:      (data) => api.post('/auth/resend-otp', data),
@@ -119,17 +124,17 @@ export const userAPI = {
 // ─── Session API calls ────────────────────────────────────────────────────────
 export const sessionAPI = {
   create:  (data)   => api.post('/sessions', data),
-  getAll:  (params) => api.get('/sessions', { params }),
-  getOne:  (id)     => api.get(`/sessions/${id}`),
+  getAll:  (params, config) => api.get('/sessions', { ...config, params }),
+  getOne:  (id, config)     => api.get(`/sessions/${id}`, config),
   remove:  (id)     => api.delete(`/sessions/${id}`),
 };
 
 // ─── Stats API calls ──────────────────────────────────────────────────────────
 export const statsAPI = {
-  overview: () => api.get('/stats/overview'),
-  weekly:   (week) => api.get('/stats/weekly', { params: week ? { week } : {} }),
-  subjects: () => api.get('/stats/subjects'),
-  heatmap:  () => api.get('/stats/heatmap'),
+  overview: (config) => api.get('/stats/overview', config),
+  weekly:   (week, config) => api.get('/stats/weekly', { ...config, params: week ? { week } : {} }),
+  subjects: (config) => api.get('/stats/subjects', config),
+  heatmap:  (config) => api.get('/stats/heatmap', config),
 };
 
 // ─── AI API calls ─────────────────────────────────────────────────────────────
@@ -139,12 +144,12 @@ export const aiAPI = {
 
 // ─── Achievement API calls ────────────────────────────────────────────────────
 export const achievementAPI = {
-  getAll: () => api.get('/achievements'),
+  getAll: (config) => api.get('/achievements', config),
 };
 
 // ─── Subject API calls ────────────────────────────────────────────────────────
 export const subjectAPI = {
-  getAll: (params) => api.get('/subjects', { params }),
+  getAll: (params, config) => api.get('/subjects', { ...config, params }),
   create: (data)   => api.post('/subjects', data),
   update: (id, data) => api.put(`/subjects/${id}`, data),
   remove: (id)     => api.delete(`/subjects/${id}`),
@@ -152,7 +157,7 @@ export const subjectAPI = {
 
 // ─── Chapter API calls ────────────────────────────────────────────────────────
 export const chapterAPI = {
-  getAll: (params) => api.get('/chapters', { params }),
+  getAll: (params, config) => api.get('/chapters', { ...config, params }),
   create: (data)   => api.post('/chapters', data),
   update: (id, data) => api.put(`/chapters/${id}`, data),
   remove: (id)     => api.delete(`/chapters/${id}`),
@@ -160,19 +165,19 @@ export const chapterAPI = {
 
 // ─── Semester Progress & Setup API calls ─────────────────────────────────────
 export const semesterAPI = {
-  getProgress: () => api.get('/semester-progress'),
+  getProgress: (config) => api.get('/semester-progress', config),
   setupSemester: (data) => api.post('/semester-progress/setup', data),
 };
 
 // ─── Planner API calls ───────────────────────────────────────────────────────
 export const plannerAPI = {
-  getDaily: (initial = false) => api.get('/planner/daily', { params: { initial } }),
-  getWeekly: (initial = false) => api.get('/planner/weekly', { params: { initial } }),
+  getDaily: (initial = false, config) => api.get('/planner/daily', { ...config, params: { initial } }),
+  getWeekly: (initial = false, config) => api.get('/planner/weekly', { ...config, params: { initial } }),
 };
 
 // ─── Exam API calls ──────────────────────────────────────────────────────────
 export const examAPI = {
-  getPredictions: () => api.get('/exams/predictions'),
+  getPredictions: (config) => api.get('/exams/predictions', config),
   create: (data) => api.post('/exams', data),
   update: (id, data) => api.put(`/exams/${id}`, data),
   remove: (id) => api.delete(`/exams/${id}`),

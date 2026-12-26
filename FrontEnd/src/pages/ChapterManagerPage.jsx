@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { 
-  Plus, Trash2, Check, X, BookOpen, Clock, AlertCircle, 
-  RefreshCw, ArrowUp, ArrowDown, Edit2, Layers, CheckCircle2 
+  Plus, Trash2, Check, X, BookOpen, AlertCircle,
+  RefreshCw, ArrowUp, ArrowDown, Edit2, Layers
 } from 'lucide-react';
 import GlassCard from '../components/GlassCard';
 import { subjectAPI, chapterAPI, semesterAPI } from '../services/api';
@@ -29,35 +29,47 @@ const ChapterManagerPage = () => {
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editEstimatedTime, setEditEstimatedTime] = useState('2');
+  const subjectsControllerRef = useRef(null);
+  const chaptersControllerRef = useRef(null);
 
   const fetchSubjects = async () => {
+    subjectsControllerRef.current?.abort();
+    const controller = new AbortController();
+    subjectsControllerRef.current = controller;
     setLoadingSubjects(true);
     setError('');
     try {
-      const res = await subjectAPI.getAll({ active: true });
+      const res = await subjectAPI.getAll({ active: true }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       const activeSubs = res.data.data.subjects || [];
       setSubjects(activeSubs);
       if (activeSubs.length > 0) {
         setSelectedSubId(activeSubs[0]._id);
       }
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       setError(err.response?.data?.error?.message || 'Failed to fetch subjects.');
     } finally {
-      setLoadingSubjects(false);
+      if (!controller.signal.aborted) setLoadingSubjects(false);
     }
   };
 
   const fetchChapters = async (subId, showLoading = true) => {
     if (!subId) return;
+    chaptersControllerRef.current?.abort();
+    const controller = new AbortController();
+    chaptersControllerRef.current = controller;
     if (showLoading) setLoadingChapters(true);
     setError('');
     try {
-      const res = await chapterAPI.getAll({ subjectId: subId });
+      const res = await chapterAPI.getAll({ subjectId: subId }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setChapters(res.data.data.chapters || []);
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       setError(err.response?.data?.error?.message || 'Failed to fetch chapters.');
     } finally {
-      if (showLoading) setLoadingChapters(false);
+      if (showLoading && !controller.signal.aborted) setLoadingChapters(false);
     }
   };
 
@@ -68,23 +80,36 @@ const ChapterManagerPage = () => {
         if (res.data?.success) {
           setSemesterExists(res.data.data.semesterExists);
         }
-      } catch (err) {
+      } catch {
         console.error('Failed to verify semester existence');
       } finally {
         setSemesterLoading(false);
       }
     };
-    checkSemester();
-    fetchSubjects();
+    const timer = window.setTimeout(() => {
+      void checkSemester();
+      void fetchSubjects();
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      subjectsControllerRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
     if (selectedSubId) {
-      fetchChapters(selectedSubId);
+      const timer = window.setTimeout(() => void fetchChapters(selectedSubId), 0);
+      return () => window.clearTimeout(timer);
     } else {
-      setChapters([]);
+      const timer = window.setTimeout(() => setChapters([]), 0);
+      return () => window.clearTimeout(timer);
     }
   }, [selectedSubId]);
+
+  useEffect(() => () => {
+    subjectsControllerRef.current?.abort();
+    chaptersControllerRef.current?.abort();
+  }, []);
 
   const handleAddChapter = async (e) => {
     e.preventDefault();
@@ -204,7 +229,7 @@ const ChapterManagerPage = () => {
         chapterAPI.update(list[index]._id, { order: index }),
         chapterAPI.update(list[targetIndex]._id, { order: targetIndex })
       ]);
-    } catch (err) {
+    } catch {
       console.error('Failed to save chapter reorder');
       fetchChapters(selectedSubId);
     }
@@ -407,6 +432,7 @@ const ChapterManagerPage = () => {
                 </h3>
                 <button
                   onClick={() => fetchChapters(selectedSubId)}
+                  aria-label="Refresh chapters"
                   className="p-2 rounded-lg bg-white/5 text-gray-400 hover:text-white transition-colors"
                 >
                   <RefreshCw className="w-4 h-4" />
@@ -435,8 +461,8 @@ const ChapterManagerPage = () => {
                     // Calculate granular status label
                     const estimated = chap.estimatedTime || 2;
                     const actual = chap.actualTime || 0;
-                    let pacingLabel = '';
-                    let pacingClass = 'bg-slate-500/15 text-slate-400 border-slate-500/20';
+                    let pacingLabel;
+                    let pacingClass;
 
                     if (chap.completed) {
                       if (actual < estimated) {
@@ -477,6 +503,7 @@ const ChapterManagerPage = () => {
                           {/* Checkbox button */}
                           <button
                             onClick={() => handleToggleCompleted(chap)}
+                            aria-label={`${chap.completed ? 'Mark incomplete' : 'Mark complete'}: ${chap.name}`}
                             className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 transition-all ${
                               chap.completed
                                 ? 'bg-green-500 border-green-500 text-[#070B14]'
@@ -491,6 +518,7 @@ const ChapterManagerPage = () => {
                             <div className="flex flex-col shrink-0 gap-0.5">
                               <button
                                 onClick={() => handleMoveOrder(index, -1)}
+                                aria-label={`Move ${chap.name} up`}
                                 disabled={index === 0}
                                 className="p-0.5 rounded hover:bg-white/5 text-gray-500 hover:text-white disabled:opacity-20"
                               >
@@ -498,6 +526,7 @@ const ChapterManagerPage = () => {
                               </button>
                               <button
                                 onClick={() => handleMoveOrder(index, 1)}
+                                aria-label={`Move ${chap.name} down`}
                                 disabled={index === chapters.length - 1}
                                 className="p-0.5 rounded hover:bg-white/5 text-gray-500 hover:text-white disabled:opacity-20"
                               >

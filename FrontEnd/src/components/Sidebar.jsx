@@ -1,12 +1,11 @@
-import React, { useRef } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { useRef } from 'react';
+import { NavLink } from 'react-router-dom';
 import { LayoutDashboard, BookOpen, User, ChevronLeft, ChevronRight, LogOut, Brain, Sparkles, Award } from 'lucide-react';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
 
 const Sidebar = ({ isCollapsed, setIsCollapsed, handleLogout }) => {
   const sidebarRef = useRef(null);
-  const navigate = useNavigate();
 
   useGSAP(() => {
     // Animate sidebar width transition

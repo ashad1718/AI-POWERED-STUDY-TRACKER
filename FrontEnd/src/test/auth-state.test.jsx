@@ -57,4 +57,22 @@ describe('authentication state hook', () => {
     expect(setIsLoggedIn).toHaveBeenCalledWith(false)
     expect(setUser).toHaveBeenCalledWith(null)
   })
+
+  it('clears account-scoped AI history when logging out', async () => {
+    localStorage.setItem('accessToken', 'stale-token')
+    localStorage.setItem('user', JSON.stringify({ id: 'user-1' }))
+    localStorage.setItem('ai_coach_messages:user-1', JSON.stringify([{ text: 'private history' }]))
+    localStorage.setItem('ai_coach_messages:user-2', JSON.stringify([{ text: 'other account' }]))
+    localStorage.setItem('ai_coach_messages', JSON.stringify([{ text: 'legacy history' }]))
+    apiMock.authAPI.logout.mockResolvedValue({})
+    const { result } = renderHook(() => useAuth(vi.fn(), vi.fn()))
+
+    await act(async () => {
+      await result.current.logout()
+    })
+
+    expect(localStorage.getItem('ai_coach_messages:user-1')).toBeNull()
+    expect(localStorage.getItem('ai_coach_messages:user-2')).toBeNull()
+    expect(localStorage.getItem('ai_coach_messages')).toBeNull()
+  })
 })

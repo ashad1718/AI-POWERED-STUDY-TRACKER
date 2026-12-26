@@ -1,8 +1,7 @@
-import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Sparkles, Brain, TrendingUp, AlertTriangle,
-  Target, Star, Zap, RefreshCw, BookOpen, Clock, ListOrdered, GraduationCap
+  Sparkles, Brain, AlertTriangle,
+  Target, Star, Zap, RefreshCw, BookOpen, ListOrdered, GraduationCap
 } from 'lucide-react';
 import AIScoreRing from './AIScoreRing';
 
