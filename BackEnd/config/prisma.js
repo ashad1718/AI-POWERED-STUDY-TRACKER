@@ -40,15 +40,12 @@ const getOrCreateDatabase = () => {
     throw new Error('Database configuration is incomplete. DATABASE_URL is required.');
   }
 
-  // NOTE (TLS Verification — Pending Staging Verification):
-  // `ssl: { rejectUnauthorized: false }` currently disables server certificate
-  // verification and must be replaced with verified TLS (e.g. removing
-  // `rejectUnauthorized: false` and using `sslmode=verify-full` / `ssl: true`)
-  // ONLY after verifying compatibility against a non-production Neon branch.
-  // It is intentionally left unchanged here to avoid breaking production blindly.
+  // Enforce strict TLS certificate and hostname verification for Neon PostgreSQL.
+  // Explicitly setting `rejectUnauthorized: true` prevents URL parameters such as
+  // `sslmode=require` or `ssl=no-verify` from weakening certificate verification.
   const pool = new Pool({
     connectionString,
-    ssl: { rejectUnauthorized: false },
+    ssl: { rejectUnauthorized: true },
     ...POOL_CONFIG,
   });
 
