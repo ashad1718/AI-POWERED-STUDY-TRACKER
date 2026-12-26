@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const { isProductionRuntime } = require('./runtime');
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 const ACCESS_SECRET  = process.env.JWT_ACCESS_SECRET;
@@ -116,7 +117,7 @@ const compareRefreshToken = (token, storedValue) => {
  */
 const refreshCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
+  secure: isProductionRuntime(),
   sameSite: 'strict',
   maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days in milliseconds
 };
@@ -126,7 +127,7 @@ const refreshCookieOptions = {
  */
 const clearCookieOptions = {
   httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
+  secure: isProductionRuntime(),
   sameSite: 'strict',
 };
 

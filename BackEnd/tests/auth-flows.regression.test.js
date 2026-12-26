@@ -85,25 +85,44 @@ test('registration persists the user and issues the existing token response cont
   assert.equal(calls.updates[0].refreshToken, 'hash:refresh-fixture-token');
 });
 
-test('login preserves the 401 contract for incorrect credentials', async () => {
+test('login returns identical generic 401 responses for missing users and wrong passwords', async () => {
+  let compareCalls = 0;
+  let hashCalls = 0;
+  const existingUser = { id: 'user-a', email: 'student@example.com', password: 'stored-hash' };
   const controller = loadWithStubs('../controllers/auth.controller.js', {
     '../config/prisma': {
-      prisma: { user: { findUnique: async () => ({ id: 'user-a', email: 'student@example.com', password: 'hash' }) } },
+      prisma: {
+        user: {
+          findUnique: async ({ where }) => where.email === existingUser.email ? existingUser : null,
+        },
+      },
       toPublicJSON: publicUser,
-      comparePassword: async () => false,
-      hashPassword: async () => 'unused',
+      comparePassword: async () => { compareCalls += 1; return false; },
+      hashPassword: async () => { hashCalls += 1; return 'dummy-hash'; },
     },
     '../config/jwt': jwtStubs,
     '../utils/otp': {},
     '../services/email.service': {},
   });
 
-  const result = await invoke(controller.login, {
+  const wrongPassword = await invoke(controller.login, {
     body: { email: 'student@example.com', password: 'WrongPass1!' },
   });
+  const missingUser = await invoke(controller.login, {
+    body: { email: 'missing@example.com', password: 'WrongPass1!' },
+  });
 
-  assert.equal(result.error?.statusCode, 401);
-  assert.equal(result.error?.code, 'PASSWORD_MISMATCH');
+  assert.equal(wrongPassword.error?.statusCode, 401);
+  assert.equal(wrongPassword.error?.code, 'INVALID_CREDENTIALS');
+  assert.equal(wrongPassword.error?.message, 'Invalid email or password.');
+
+  assert.equal(missingUser.error?.statusCode, 401);
+  assert.equal(missingUser.error?.code, 'INVALID_CREDENTIALS');
+  assert.equal(missingUser.error?.message, 'Invalid email or password.');
+
+  // Both paths perform a bcrypt compare to avoid trivial missing-user timing leaks.
+  assert.equal(hashCalls, 1);
+  assert.equal(compareCalls, 2);
 });
 
 test('forgot-password, OTP verification, and reset-password use isolated fixture persistence', async () => {

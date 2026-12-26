@@ -1,6 +1,7 @@
 'use strict';
 
 const AppError = require('../utils/AppError');
+const { isDevelopmentRuntime } = require('../config/runtime');
 
 const GENERIC_ERROR_MESSAGE = 'Something went wrong. Please try again later.';
 
@@ -207,7 +208,7 @@ const errorHandler = (err, req, res, next) => {
     logError(err, req);
   }
 
-  if (process.env.NODE_ENV === 'development') {
+  if (isDevelopmentRuntime()) {
     sendDevError(error, res);
   } else {
     sendProdError(error, res);
