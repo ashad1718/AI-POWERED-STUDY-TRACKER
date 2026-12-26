@@ -2,10 +2,12 @@
 
 const { GoogleGenAI } = require('@google/genai');
 
-const PRIMARY_MODEL = 'gemini-3.5-flash';
+// Keep the default on a currently supported text-generation model. The older
+// 1.5/2.0 model IDs in previous examples are no longer production-safe.
+const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash'
+  'gemini-3.6-flash',
+  'gemini-3.8-flash'
 ];
 const API_VERSION = 'v1';
 
