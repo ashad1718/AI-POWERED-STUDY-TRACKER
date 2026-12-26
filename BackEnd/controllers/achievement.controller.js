@@ -6,9 +6,31 @@ const asyncHandler       = require('../utils/asyncHandler');
 
 // GET /api/v1/achievements
 exports.getAchievements = asyncHandler(async (req, res) => {
-  const earned      = await prisma.achievement.findMany({
-    where: { userId: req.user.id },
+  const { earned, claimedUnnotified } = await prisma.$transaction(async (tx) => {
+    const userAchievements = await tx.achievement.findMany({
+      where: { userId: req.user.id },
+    });
+
+    const unnotified = userAchievements.filter((a) => a.notified === false);
+    if (unnotified.length === 0) {
+      return { earned: userAchievements, claimedUnnotified: [] };
+    }
+
+    // Explicitly enforce ownership and notified=false so concurrent requests
+    // cannot double-claim the same notification records.
+    const claimResult = await tx.achievement.updateMany({
+      where: {
+        id: { in: unnotified.map((a) => a.id) },
+        userId: req.user.id,
+        notified: false,
+      },
+      data: { notified: true },
+    });
+
+    const claimed = claimResult?.count > 0 ? unnotified : [];
+    return { earned: userAchievements, claimedUnnotified: claimed };
   });
+
   const earnedSlugs = new Map(earned.map((a) => [a.slug, a.createdAt]));
 
   const achievements = ACHIEVEMENT_DEFINITIONS.map((def) => ({
@@ -17,19 +39,7 @@ exports.getAchievements = asyncHandler(async (req, res) => {
     earnedAt: earnedSlugs.get(def.slug) || null,
   }));
 
-  // Identify unnotified achievements
-  const unnotified = earned.filter((a) => a.notified === false);
-
-  if (unnotified.length > 0) {
-    await prisma.achievement.updateMany({
-      where: {
-        id: { in: unnotified.map((a) => a.id) },
-      },
-      data: { notified: true },
-    });
-  }
-
-  const newlyUnlocked = unnotified.map((a) => {
+  const newlyUnlocked = claimedUnnotified.map((a) => {
     const def = ACHIEVEMENT_DEFINITIONS.find((d) => d.slug === a.slug);
     return {
       slug: a.slug,

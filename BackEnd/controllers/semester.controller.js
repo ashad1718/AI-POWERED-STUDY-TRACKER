@@ -34,17 +34,27 @@ exports.getSemesterProgress = asyncHandler(async (req, res) => {
 
   const activeSubjectIds = activeSubjects.map(s => s.id);
 
-  // 3. Fetch all non-deleted chapters for these active subjects
-  const chapters = await prisma.chapter.findMany({
-    where: {
-      userId,
-      subjectId: { in: activeSubjectIds },
-      isDeleted: false,
-    },
-    orderBy: [
-      { order: 'asc' },
-      { createdAt: 'desc' },
-    ],
+  // 3. Fetch all non-deleted chapters for these active subjects (skip empty IN ())
+  const chapters = activeSubjectIds.length > 0
+    ? await prisma.chapter.findMany({
+        where: {
+          userId,
+          subjectId: { in: activeSubjectIds },
+          isDeleted: false,
+        },
+        orderBy: [
+          { order: 'asc' },
+          { createdAt: 'desc' },
+        ],
+      })
+    : [];
+
+  // Index chapters by subjectId once to avoid repeated O(S * C) filtering.
+  const chaptersBySubject = new Map();
+  chapters.forEach((chapter) => {
+    const list = chaptersBySubject.get(chapter.subjectId) || [];
+    list.push(chapter);
+    chaptersBySubject.set(chapter.subjectId, list);
   });
 
   // Calculate stats per subject
@@ -55,7 +65,7 @@ exports.getSemesterProgress = asyncHandler(async (req, res) => {
 
   const subjectBreakdown = activeSubjects.map(subject => {
     const subId = subject.id;
-    const subChapters = chapters.filter(c => c.subjectId === subId);
+    const subChapters = chaptersBySubject.get(subId) || [];
     
     let totalEstimatedHours = 0;
     let totalActualHours = 0;
@@ -218,58 +228,64 @@ exports.setupNewSemester = asyncHandler(async (req, res) => {
     throw new AppError('Expected study hours per week must be greater than 0.', 400);
   }
 
-  // 1. Mark all previous semesters for user as inactive
-  await prisma.semester.updateMany({
-    where: { userId, active: true },
-    data: { active: false },
-  });
-
-  // 2. Create the new semester
-  const semester = await prisma.semester.create({
-    data: {
-      userId,
-      name: name.trim(),
-      startDate: new Date(startDate),
-      endDate: new Date(endDate),
-      expectedHoursPerWeek: Number(expectedHoursPerWeek),
-      goalGPA: goalGPA === undefined || goalGPA === null ? null : Number(goalGPA),
-      active: true,
-    },
-  });
-
-  // 3. Archive active subjects if requested
-  if (archiveActive) {
-    await prisma.subject.updateMany({
-      where: { userId, active: true, isArchived: false, isDeleted: false },
-      data: { active: false, isArchived: true },
+  // Execute all semester setup writes atomically so partial failures never leave
+  // the user without an active semester or with half-archived subjects.
+  const { semester, createdSubjects } = await prisma.$transaction(async (tx) => {
+    // 1. Mark all previous active non-deleted semesters for user as inactive
+    await tx.semester.updateMany({
+      where: { userId, active: true, isDeleted: false },
+      data: { active: false },
     });
-  }
 
-  // 4. Create new subjects linked to this semester
-  const createdSubjects = [];
-  for (let i = 0; i < newSubjects.length; i++) {
-    const subName = newSubjects[i];
-    if (subName && subName.trim()) {
-      const subject = await prisma.subject.create({
-        data: {
-          userId,
-          semesterId: semester.id,
-          name: subName.trim(),
-          active: true,
-          isArchived: false,
-          order: i,
-        },
-      });
-      createdSubjects.push({
-        ...subject,
-        _id: subject.id,
-        completionThreshold: {
-          sessions: subject.completionThresholdSessions,
-          hours: subject.completionThresholdHours,
-        },
+    // 2. Create the new semester
+    const newSemester = await tx.semester.create({
+      data: {
+        userId,
+        name: name.trim(),
+        startDate: new Date(startDate),
+        endDate: new Date(endDate),
+        expectedHoursPerWeek: Number(expectedHoursPerWeek),
+        goalGPA: goalGPA === undefined || goalGPA === null ? null : Number(goalGPA),
+        active: true,
+      },
+    });
+
+    // 3. Archive active subjects if requested
+    if (archiveActive) {
+      await tx.subject.updateMany({
+        where: { userId, active: true, isArchived: false, isDeleted: false },
+        data: { active: false, isArchived: true },
       });
     }
-  }
+
+    // 4. Create new subjects linked to this semester
+    const subjects = [];
+    for (let i = 0; i < newSubjects.length; i++) {
+      const subName = newSubjects[i];
+      if (subName && subName.trim()) {
+        const subject = await tx.subject.create({
+          data: {
+            userId,
+            semesterId: newSemester.id,
+            name: subName.trim(),
+            active: true,
+            isArchived: false,
+            order: i,
+          },
+        });
+        subjects.push({
+          ...subject,
+          _id: subject.id,
+          completionThreshold: {
+            sessions: subject.completionThresholdSessions,
+            hours: subject.completionThresholdHours,
+          },
+        });
+      }
+    }
+
+    return { semester: newSemester, createdSubjects: subjects };
+  });
 
   const formattedSemester = {
     ...semester,

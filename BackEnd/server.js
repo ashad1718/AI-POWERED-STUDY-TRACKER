@@ -3,7 +3,7 @@
 
 require('dotenv').config();
 
-const { prisma }            = require('./config/prisma');
+const { prisma, closePool } = require('./config/prisma');
 const app                   = require('./app');
 const { initGemini }        = require('./services/gemini.service');
 const { createShutdownHandler } = require('./utils/shutdown');
@@ -13,6 +13,7 @@ let server;
 const shutdown = createShutdownHandler({
   getServer: () => server,
   prisma,
+  closePool,
 });
 
 const handleFatalError = (event, error) => {
