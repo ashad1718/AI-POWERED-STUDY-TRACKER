@@ -1,12 +1,17 @@
 import axios from 'axios';
 import { refreshAccessToken } from './api';
 
-const getGeminiBaseURL = () => {
-  if (import.meta.env.VITE_API_URL) {
-    return import.meta.env.VITE_API_URL.replace('/v1', '');
+export const getGeminiBaseURL = ({
+  configuredURL = import.meta.env.VITE_API_URL,
+  hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost',
+} = {}) => {
+  const normalizedURL = configuredURL?.trim().replace(/\/+$/, '');
+  if (normalizedURL) {
+    return normalizedURL.replace(/\/v1$/, '');
   }
-  if (typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
-    return 'https://ai-powered-study-tracker.vercel.app/api';
+  const isLocalDev = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (!isLocalDev) {
+    return '/api';
   }
   return 'http://localhost:5000/api';
 };

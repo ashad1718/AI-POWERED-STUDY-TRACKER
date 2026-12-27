@@ -4,9 +4,11 @@ export const getApiBaseURL = ({
   configuredURL = import.meta.env.VITE_API_URL,
   hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost',
 } = {}) => {
-  if (configuredURL) return configuredURL;
-  if (hostname !== 'localhost') {
-    return 'https://ai-powered-study-tracker.vercel.app/api/v1';
+  const normalizedURL = configuredURL?.trim().replace(/\/+$/, '');
+  if (normalizedURL) return normalizedURL;
+  const isLocalDev = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (!isLocalDev) {
+    return '/api/v1';
   }
   return 'http://localhost:5000/api/v1';
 };
