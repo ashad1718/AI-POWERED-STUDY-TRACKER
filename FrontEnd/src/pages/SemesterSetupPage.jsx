@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
-  Sparkles, ShieldAlert, Plus, Trash2, ArrowRight, CheckCircle2, AlertCircle, BookOpen, Settings
+  ShieldAlert, Plus, Trash2, ArrowRight, CheckCircle2, AlertCircle, BookOpen, Settings
 } from 'lucide-react';
 import GlassCard from '../components/GlassCard';
 import { semesterAPI } from '../services/api';

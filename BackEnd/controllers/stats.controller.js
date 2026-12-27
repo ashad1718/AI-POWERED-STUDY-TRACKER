@@ -10,6 +10,11 @@ exports.getOverview = asyncHandler(async (req, res) => {
   console.log('[DASHBOARD] Analytics refreshed');
   const sessions = await prisma.session.findMany({
     where: { userId: req.user.id },
+    select: {
+      date: true,
+      duration: true,
+      subject: true,
+    },
   });
   console.log('[ANALYTICS] Sessions Found:', sessions.length);
 
@@ -60,6 +65,10 @@ exports.getWeekly = asyncHandler(async (req, res) => {
     where: {
       userId: req.user.id,
       date: { gte: weekDays[0], lte: weekDays[6] },
+    },
+    select: {
+      date: true,
+      duration: true,
     },
   });
   console.log('[ANALYTICS] Sessions Found:', sessions.length);

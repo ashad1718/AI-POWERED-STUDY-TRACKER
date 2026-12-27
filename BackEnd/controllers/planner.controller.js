@@ -5,40 +5,69 @@ const AppError     = require('../utils/AppError');
 const asyncHandler = require('../utils/asyncHandler');
 const { generateDailyPlanWithGemini, generateWeeklyPlanWithGemini } = require('../services/gemini.service');
 
-// Rate limiting map (in-memory, per user) to prevent spamming Gemini
+// Rate limiting stores (in-memory, per user, per instance) to prevent spamming Gemini.
+// NOTE: On Vercel serverless deployments, these Maps are local to each function
+// instance and do NOT provide global cross-instance rate limiting. Use a
+// shared store (e.g., Upstash Redis) once approved for strict global enforcement.
+//
+// Security note: client-supplied query parameters (such as `?initial=true`) are
+// NEVER trusted to bypass these server-side limits. Instead, cooldowns are keyed
+// per (userId, planType) so initial dashboard load can fetch both `daily` and
+// `weekly` once while repeated requests to either endpoint are rate-limited.
 const lastPlannerRequestTime = new Map();
-const RATE_LIMIT_MS = 15 * 1000; // 15 seconds rate limit for planner
+const plannerRequestHistory = new Map();
+const RATE_LIMIT_MS = 15 * 1000; // 15 seconds cooldown per user per plan type
+const PLANNER_WINDOW_MS = 60 * 1000; // 1 minute sliding window per user
+const PLANNER_MAX_PER_WINDOW = 4; // max combined daily+weekly generations per minute
 
-const checkRateLimit = (userId) => {
-  const lastTime = lastPlannerRequestTime.get(userId);
-  if (lastTime && Date.now() - lastTime < RATE_LIMIT_MS) {
-    const waitSecs = Math.ceil((RATE_LIMIT_MS - (Date.now() - lastTime)) / 1000);
+const pruneExpiredEntries = (now) => {
+  for (const [key, timestamp] of lastPlannerRequestTime.entries()) {
+    if (now - timestamp >= RATE_LIMIT_MS) {
+      lastPlannerRequestTime.delete(key);
+    }
+  }
+  for (const [userId, timestamps] of plannerRequestHistory.entries()) {
+    const recent = timestamps.filter((timestamp) => now - timestamp < PLANNER_WINDOW_MS);
+    if (recent.length === 0) {
+      plannerRequestHistory.delete(userId);
+    } else {
+      plannerRequestHistory.set(userId, recent);
+    }
+  }
+};
+
+const checkRateLimit = (userId, planType) => {
+  const now = Date.now();
+  pruneExpiredEntries(now);
+
+  const key = `${userId}:${planType}`;
+  const lastTime = lastPlannerRequestTime.get(key);
+  if (lastTime && now - lastTime < RATE_LIMIT_MS) {
+    const waitSecs = Math.ceil((RATE_LIMIT_MS - (now - lastTime)) / 1000);
     throw new AppError(
       `Please wait ${waitSecs} seconds before updating your study plan.`,
       429,
       'RATE_LIMITED'
     );
   }
-  lastPlannerRequestTime.set(userId, Date.now());
-};
 
-// ─── GET /api/planner/daily ───────────────────────────────────────────────────
-exports.getDailyPlan = asyncHandler(async (req, res) => {
-  const userId = req.user.id;
-  const userName = req.user.name;
-
-  // Optional query to bypass/ignore rate limit on initial load (not on force re-generation)
-  const isInitialLoad = req.query.initial === true;
-  if (!isInitialLoad) {
-    checkRateLimit(userId);
+  const recentRequests = plannerRequestHistory.get(userId) || [];
+  if (recentRequests.length >= PLANNER_MAX_PER_WINDOW) {
+    throw new AppError(
+      'Too many study plan requests. Please wait a moment before trying again.',
+      429,
+      'RATE_LIMITED'
+    );
   }
 
-  // Fetch all user sessions, active subjects, chapters, and exams
-  const sessions = await prisma.session.findMany({
-    where: { userId },
-    orderBy: { date: 'desc' },
-  });
+  lastPlannerRequestTime.set(key, now);
+  recentRequests.push(now);
+  plannerRequestHistory.set(userId, recentRequests);
+};
 
+const fetchPlannerContext = async (userId) => {
+  // Check active subjects first so users without configured subjects avoid
+  // unnecessary sessions, chapters, and exams queries altogether.
   const activeSubjects = await prisma.subject.findMany({
     where: {
       userId,
@@ -46,25 +75,65 @@ exports.getDailyPlan = asyncHandler(async (req, res) => {
       isArchived: false,
       isDeleted: false,
     },
+    select: { id: true, name: true, order: true },
     orderBy: { order: 'asc' },
   });
 
-  const activeSubjectIds = activeSubjects.map(s => s.id);
-  const chapters = await prisma.chapter.findMany({
-    where: {
-      userId,
-      subjectId: { in: activeSubjectIds },
-      isDeleted: false,
-    },
-    orderBy: { order: 'asc' },
-  });
-
-  const exams = await prisma.exam.findMany({
-    where: { userId },
-  });
-
-  // If no subjects, return empty plan structure
   if (activeSubjects.length === 0) {
+    return { isEmpty: true };
+  }
+
+  const activeSubjectIds = activeSubjects.map((s) => s.id);
+  const [sessions, chapters, exams] = await Promise.all([
+    prisma.session.findMany({
+      where: { userId },
+      select: { subject: true, duration: true, date: true },
+      orderBy: { date: 'desc' },
+    }),
+    prisma.chapter.findMany({
+      where: {
+        userId,
+        subjectId: { in: activeSubjectIds },
+        isDeleted: false,
+      },
+      select: {
+        id: true,
+        subjectId: true,
+        name: true,
+        completed: true,
+        estimatedTime: true,
+        actualTime: true,
+        order: true,
+      },
+      orderBy: { order: 'asc' },
+    }),
+    prisma.exam.findMany({
+      where: { userId },
+      select: { id: true, subjectId: true, date: true },
+    }),
+  ]);
+
+  return {
+    isEmpty: false,
+    sessions,
+    compatibleSubjects: activeSubjects.map((s) => ({ ...s, _id: s.id })),
+    compatibleChapters: chapters.map((c) => ({ ...c, _id: c.id })),
+    compatibleExams: exams.map((e) => ({ ...e, _id: e.id })),
+  };
+};
+
+// ─── GET /api/planner/daily ───────────────────────────────────────────────────
+exports.getDailyPlan = asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const userName = req.user.name;
+
+  // Always enforce server-side cooldown regardless of query params (e.g. ?initial=true).
+  checkRateLimit(userId, 'daily');
+
+  const context = await fetchPlannerContext(userId);
+
+  // If no subjects, return empty plan structure without querying extra tables.
+  if (context.isEmpty) {
     return res.status(200).json({
       success: true,
       data: {
@@ -79,12 +148,13 @@ exports.getDailyPlan = asyncHandler(async (req, res) => {
 
   let plan;
   try {
-    // Map objects for gemini service compatibility
-    const compatibleSubjects = activeSubjects.map(s => ({ ...s, _id: s.id }));
-    const compatibleChapters = chapters.map(c => ({ ...c, _id: c.id }));
-    const compatibleExams = exams.map(e => ({ ...e, _id: e.id }));
-
-    plan = await generateDailyPlanWithGemini(sessions, userName, compatibleSubjects, compatibleChapters, compatibleExams);
+    plan = await generateDailyPlanWithGemini(
+      context.sessions,
+      userName,
+      context.compatibleSubjects,
+      context.compatibleChapters,
+      context.compatibleExams
+    );
     await prisma.user.update({
       where: { id: userId },
       data: { hasUsedPlanner: true },
@@ -104,41 +174,12 @@ exports.getWeeklyPlan = asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const userName = req.user.name;
 
-  const isInitialLoad = req.query.initial === true;
-  if (!isInitialLoad) {
-    checkRateLimit(userId);
-  }
+  // Always enforce server-side cooldown regardless of query params (e.g. ?initial=true).
+  checkRateLimit(userId, 'weekly');
 
-  const sessions = await prisma.session.findMany({
-    where: { userId },
-    orderBy: { date: 'desc' },
-  });
+  const context = await fetchPlannerContext(userId);
 
-  const activeSubjects = await prisma.subject.findMany({
-    where: {
-      userId,
-      active: true,
-      isArchived: false,
-      isDeleted: false,
-    },
-    orderBy: { order: 'asc' },
-  });
-
-  const activeSubjectIds = activeSubjects.map(s => s.id);
-  const chapters = await prisma.chapter.findMany({
-    where: {
-      userId,
-      subjectId: { in: activeSubjectIds },
-      isDeleted: false,
-    },
-    orderBy: { order: 'asc' },
-  });
-
-  const exams = await prisma.exam.findMany({
-    where: { userId },
-  });
-
-  if (activeSubjects.length === 0) {
+  if (context.isEmpty) {
     return res.status(200).json({
       success: true,
       data: {
@@ -152,12 +193,13 @@ exports.getWeeklyPlan = asyncHandler(async (req, res) => {
 
   let plan;
   try {
-    // Map objects for gemini service compatibility
-    const compatibleSubjects = activeSubjects.map(s => ({ ...s, _id: s.id }));
-    const compatibleChapters = chapters.map(c => ({ ...c, _id: c.id }));
-    const compatibleExams = exams.map(e => ({ ...e, _id: e.id }));
-
-    plan = await generateWeeklyPlanWithGemini(sessions, userName, compatibleSubjects, compatibleChapters, compatibleExams);
+    plan = await generateWeeklyPlanWithGemini(
+      context.sessions,
+      userName,
+      context.compatibleSubjects,
+      context.compatibleChapters,
+      context.compatibleExams
+    );
     await prisma.user.update({
       where: { id: userId },
       data: { hasUsedPlanner: true },

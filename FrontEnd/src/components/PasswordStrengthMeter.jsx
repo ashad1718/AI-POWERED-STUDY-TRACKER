@@ -1,4 +1,5 @@
-import React from 'react';
+import React from 'react'; // eslint-disable-line no-unused-vars
+
 import { Check, Circle } from 'lucide-react';
 import {
   PASSWORD_REQUIREMENTS,

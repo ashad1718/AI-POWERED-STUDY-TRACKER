@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Mail, ShieldCheck, ArrowRight, AlertCircle, CheckCircle2, Sparkles } from 'lucide-react';
+import { Mail, ArrowRight, AlertCircle, CheckCircle2, Sparkles } from 'lucide-react';
 import AuthFormLayout from '../components/AuthFormLayout';
 import PasswordInput from '../components/PasswordInput';
 import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
@@ -12,7 +12,7 @@ const ResetPasswordPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [email, setEmail] = useState(location.state?.email || '');
-  const [otp, setOtp] = useState(location.state?.otp || '');
+  const otp = location.state?.otp || '';
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);

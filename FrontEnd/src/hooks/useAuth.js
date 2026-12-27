@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { authAPI } from '../services/api';
+import { clearAuthStorage } from '../utils/authStorage';
 
 /**
  * useAuth — wraps auth API calls and handles localStorage token storage.
@@ -41,8 +42,7 @@ export const useAuth = (setIsLoggedIn, setUser) => {
     } catch {
       // Still clear local state even if server call fails
     } finally {
-      localStorage.removeItem('accessToken');
-      localStorage.removeItem('user');
+      clearAuthStorage();
       setIsLoggedIn(false);
       setUser(null);
     }

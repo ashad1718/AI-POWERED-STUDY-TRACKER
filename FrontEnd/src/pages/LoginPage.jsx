@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState } from 'react'; // eslint-disable-line no-unused-vars
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Brain, Mail, Lock, ArrowRight, ArrowLeft, AlertCircle } from 'lucide-react';
+import { Brain, Mail, ArrowRight, ArrowLeft, AlertCircle } from 'lucide-react';
 import GlassCard from '../components/GlassCard';
 import PasswordInput from '../components/PasswordInput';
 

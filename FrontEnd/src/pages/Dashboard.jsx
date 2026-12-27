@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { motion } from 'framer-motion';
+import { useState, useEffect, useRef } from 'react';
 import {
   Clock, TrendingUp, Calendar, Plus,
-  Award, ChevronRight, BookOpen, AlertCircle, Layers, ArrowUpRight,
+  BookOpen, AlertCircle, Layers, ArrowUpRight,
   PieChart as PieIcon, Flame
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -18,11 +17,9 @@ import AICoachCard from '../components/AICoachCard';
 import AIStudyPlannerSection from '../components/AIStudyPlannerSection';
 import ExamPredictorSection from '../components/ExamPredictorSection';
 import StudyHeatmap from '../components/StudyHeatmap';
-import { useTheme } from '../context/ThemeContext';
+import { useTheme } from '../context/themeContext';
 import { statsAPI, sessionAPI, semesterAPI, examAPI } from '../services/api';
 import { useGeminiAnalysis } from '../hooks/useGeminiAnalysis';
-
-const COLORS = ['#6EA8FE', '#5EEAD4', '#A78BFA', '#34D399', '#F472B6', '#FBBF24'];
 
 const Dashboard = ({ user }) => {
   const { isDark } = useTheme();
@@ -40,6 +37,7 @@ const Dashboard = ({ user }) => {
   const [predictionsData, setPredictionsData] = useState(null);
   const [loading,    setLoading]    = useState(true);
   const [error,      setError]      = useState('');
+  const requestControllerRef = useRef(null);
 
   // Gemini AI Coach hook
   const {
@@ -51,6 +49,9 @@ const Dashboard = ({ user }) => {
   } = useGeminiAnalysis();
 
   const fetchAll = async (isSilent = false) => {
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     console.log('[DASHBOARD] Dashboard request started');
     if (!isSilent) {
       setLoading(true);
@@ -59,13 +60,14 @@ const Dashboard = ({ user }) => {
     try {
       const todayStr = new Date().toISOString().split('T')[0];
       const [overviewRes, weeklyRes, subjectsRes, sessionsRes, semesterRes, predictionsRes] = await Promise.all([
-        statsAPI.overview(),
-        statsAPI.weekly(todayStr),
-        statsAPI.subjects(),
-        sessionAPI.getAll({ limit: 5 }),
-        semesterAPI.getProgress(),
-        examAPI.getPredictions(),
+        statsAPI.overview({ signal: controller.signal }),
+        statsAPI.weekly(todayStr, { signal: controller.signal }),
+        statsAPI.subjects({ signal: controller.signal }),
+        sessionAPI.getAll({ limit: 5 }, { signal: controller.signal }),
+        semesterAPI.getProgress({ signal: controller.signal }),
+        examAPI.getPredictions({ signal: controller.signal }),
       ]);
+      if (controller.signal.aborted) return;
       setOverview(overviewRes.data.data);
       setWeeklyData(weeklyRes.data.data.weeklyData);
       setPieData(subjectsRes.data.data.pieData);
@@ -75,20 +77,25 @@ const Dashboard = ({ user }) => {
       console.log('[FRONTEND] Analytics response received');
       console.log('[DASHBOARD] Dashboard request completed');
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       const statusCode = err.response?.status || 'unknown status';
       const errMsg = err.response?.data?.error?.message || err.message || 'Unknown error occurred';
 
       console.error(`[DASHBOARD] Dashboard request failed. Status: ${statusCode}`);
       setError(`Failed to load dashboard: ${errMsg}`);
     } finally {
-      if (!isSilent) {
+      if (!controller.signal.aborted) {
         setLoading(false);
       }
     }
   };
 
   useEffect(() => {
-    fetchAll(false);
+    const timer = window.setTimeout(() => fetchAll(false), 0);
+    return () => {
+      window.clearTimeout(timer);
+      requestControllerRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -99,6 +106,7 @@ const Dashboard = ({ user }) => {
     window.addEventListener('analytics-refresh', handleRefresh);
     return () => {
       window.removeEventListener('analytics-refresh', handleRefresh);
+      requestControllerRef.current?.abort();
     };
   }, []);
 
@@ -113,7 +121,6 @@ const Dashboard = ({ user }) => {
 
   const totalHours   = overview ? (overview.totalMinutes / 60).toFixed(1) : '—';
   const avgSession   = overview?.averageSessionLength ?? '—';
-  const streak       = overview?.currentStreak ?? '—';
   const subjectCount = overview?.subjectCount ?? '—';
   const consistency  = overview?.consistencyScore ?? '—';
 

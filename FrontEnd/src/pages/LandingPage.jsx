@@ -1,10 +1,9 @@
-import React, { useEffect, useRef } from 'react';
-import { useNavigate, Link as RouterLink } from 'react-router-dom';
-import { ArrowRight, Brain, Zap, BarChart3, Target, Calendar, Sparkles, Star, Award, BookOpen, Clock, Heart, Shield, CheckCircle } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
+import { ArrowRight, Brain, Sparkles, Award, Clock, CheckCircle } from 'lucide-react';
 import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useGSAP } from '@gsap/react';
-import GlassCard from '../components/GlassCard';
 import { useMagnetic } from '../hooks/useMagnetic';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -201,7 +200,6 @@ const FloatingRecommendations = () => (
 // ─── MAIN LANDING PAGE COMPONENT ──────────────────────────────────────────────
 
 const LandingPage = () => {
-  const navigate = useNavigate();
   const containerRef = useRef(null);
   const spotlightRef = useRef(null);
   const heroRef = useRef(null);
@@ -218,6 +216,7 @@ const LandingPage = () => {
 
   // Mouse Move Handler for 3D Parallax on Dashboard Preview & Spotlight Glow
   useEffect(() => {
+    const hero = heroRef.current;
     const handleMouseMove = (e) => {
       // 1. Spotlight glow position
       if (spotlightRef.current) {
@@ -307,14 +306,14 @@ const LandingPage = () => {
     };
 
     window.addEventListener('mousemove', handleMouseMove);
-    if (heroRef.current) {
-      heroRef.current.addEventListener('mouseleave', handleMouseLeave);
+    if (hero) {
+      hero.addEventListener('mouseleave', handleMouseLeave);
     }
 
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
-      if (heroRef.current) {
-        heroRef.current.removeEventListener('mouseleave', handleMouseLeave);
+      if (hero) {
+        hero.removeEventListener('mouseleave', handleMouseLeave);
       }
     };
   }, []);

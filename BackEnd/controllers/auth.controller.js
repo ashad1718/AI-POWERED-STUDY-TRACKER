@@ -16,6 +16,78 @@ const { generateOTP, hashOTP, compareOTP } = require('../utils/otp');
 const { sendOTP } = require('../services/email.service');
 const { assertStrongPassword } = require('../utils/passwordValidation');
 
+const GENERIC_OTP_SENT_MESSAGE = 'If an account with that email exists, a verification code has been sent.';
+const INVALID_OTP_MESSAGE = 'Invalid or expired verification code.';
+const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password.';
+const MAX_OTP_ATTEMPTS = 5;
+
+let dummyOtpHashPromise = null;
+const getDummyOtpHash = () => {
+  if (!dummyOtpHashPromise) {
+    dummyOtpHashPromise = hashOTP('000000');
+  }
+  return dummyOtpHashPromise;
+};
+
+let dummyPasswordHashPromise = null;
+const getDummyPasswordHash = () => {
+  if (!dummyPasswordHashPromise) {
+    dummyPasswordHashPromise = hashPassword('dummy-password-for-timing-mitigation');
+  }
+  return dummyPasswordHashPromise;
+};
+
+const clearOtpState = async (userId) => {
+  await prisma.user.update({
+    where: { id: userId },
+    data: {
+      otpHash: null,
+      otpExpiresAt: null,
+      otpAttempts: 0,
+    },
+  });
+};
+
+const verifyUserOtpOrThrow = async (normalizedEmail, otp) => {
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+
+  // Always return the same status, code, and message whether the account does
+  // not exist, has no active OTP, has an expired OTP, or fails verification.
+  if (!user || !user.otpHash || !user.otpExpiresAt) {
+    await compareOTP(otp, await getDummyOtpHash());
+    throw new AppError(INVALID_OTP_MESSAGE, 400, 'INVALID_OTP');
+  }
+
+  if (Date.now() > new Date(user.otpExpiresAt).getTime()) {
+    throw new AppError(INVALID_OTP_MESSAGE, 400, 'INVALID_OTP');
+  }
+
+  if (user.otpAttempts >= MAX_OTP_ATTEMPTS) {
+    await clearOtpState(user.id);
+    console.warn('[OTP] Verification failed: Maximum attempts exceeded');
+    throw new AppError(INVALID_OTP_MESSAGE, 400, 'INVALID_OTP');
+  }
+
+  const isMatch = await compareOTP(otp, user.otpHash);
+  if (!isMatch) {
+    const updatedAttempts = user.otpAttempts + 1;
+    console.warn('[OTP] Verification failed: Incorrect OTP');
+
+    if (updatedAttempts >= MAX_OTP_ATTEMPTS) {
+      await clearOtpState(user.id);
+    } else {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { otpAttempts: updatedAttempts },
+      });
+    }
+
+    throw new AppError(INVALID_OTP_MESSAGE, 400, 'INVALID_OTP');
+  }
+
+  return user;
+};
+
 // ─── Helper: send tokens to client ────────────────────────────────────────────
 const sendTokenResponse = async (user, statusCode, res) => {
   const accessToken  = signAccessToken(user);
@@ -112,8 +184,14 @@ exports.login = asyncHandler(async (req, res) => {
   console.log('[LOGIN] User lookup completed');
 
   if (!user) {
-    console.warn(`[LOGIN] User not found`);
-    throw new AppError('User not found.', 401, 'USER_NOT_FOUND');
+    // Perform dummy bcrypt comparison to reduce timing difference for missing accounts.
+    try {
+      await comparePassword(password, await getDummyPasswordHash());
+    } catch {
+      // Never disclose lookup outcome via crypto errors on the dummy path.
+    }
+    console.warn('[LOGIN] Authentication failed');
+    throw new AppError(INVALID_CREDENTIALS_MESSAGE, 401, 'INVALID_CREDENTIALS');
   }
 
   let isMatch = false;
@@ -125,8 +203,8 @@ exports.login = asyncHandler(async (req, res) => {
   }
 
   if (!isMatch) {
-    console.warn(`[LOGIN] Password mismatch`);
-    throw new AppError('Password mismatch.', 401, 'PASSWORD_MISMATCH');
+    console.warn('[LOGIN] Authentication failed');
+    throw new AppError(INVALID_CREDENTIALS_MESSAGE, 401, 'INVALID_CREDENTIALS');
   }
 
   const accessToken  = signAccessToken(user);
@@ -258,8 +336,15 @@ exports.forgotPassword = asyncHandler(async (req, res) => {
   const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
   if (!user) {
-    console.warn('[OTP] Forgot password lookup failed: Email not found');
-    throw new AppError('No account found with this email.', 404, 'EMAIL_NOT_FOUND');
+    // Perform dummy OTP hashing to reduce timing difference for missing accounts.
+    await hashOTP(generateOTP());
+    console.log('[OTP] Password reset request processed');
+    return res.status(200).json({
+      success: true,
+      data: {
+        message: GENERIC_OTP_SENT_MESSAGE,
+      },
+    });
   }
 
   const otp = generateOTP();
@@ -274,16 +359,16 @@ exports.forgotPassword = asyncHandler(async (req, res) => {
     },
   });
 
-  console.log(`[OTP] Generated`);
+  console.log('[OTP] Generated');
 
   // Send email
   await sendOTP(normalizedEmail, otp);
-  console.log(`[OTP] Sent`);
+  console.log('[OTP] Sent');
 
   res.status(200).json({
     success: true,
     data: {
-      message: 'Verification code sent successfully.',
+      message: GENERIC_OTP_SENT_MESSAGE,
     },
   });
 });
@@ -296,58 +381,9 @@ exports.verifyOtp = asyncHandler(async (req, res) => {
   }
 
   const normalizedEmail = email.toLowerCase().trim();
-  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  await verifyUserOtpOrThrow(normalizedEmail, otp);
 
-  if (!user) {
-    throw new AppError('No account found with this email.', 404, 'EMAIL_NOT_FOUND');
-  }
-
-  if (!user.otpHash || !user.otpExpiresAt) {
-    throw new AppError('No active OTP verification session found. Please request a new code.', 400, 'NO_OTP_SESSION');
-  }
-
-  if (Date.now() > new Date(user.otpExpiresAt)) {
-    throw new AppError('Verification code has expired.', 400, 'OTP_EXPIRED');
-  }
-
-  if (user.otpAttempts >= 5) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        otpHash: null,
-        otpExpiresAt: null,
-        otpAttempts: 0,
-      },
-    });
-    console.warn('[OTP] Verification failed: Maximum attempts exceeded');
-    throw new AppError('Maximum verification attempts exceeded. Please request a new code.', 400, 'OTP_MAX_ATTEMPTS');
-  }
-
-  const isMatch = await compareOTP(otp, user.otpHash);
-  if (!isMatch) {
-    const updatedAttempts = user.otpAttempts + 1;
-    console.warn('[OTP] Verification failed: Incorrect OTP');
-    
-    if (updatedAttempts >= 5) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          otpHash: null,
-          otpExpiresAt: null,
-          otpAttempts: 0,
-        },
-      });
-      throw new AppError('Maximum verification attempts exceeded. Please request a new code.', 400, 'OTP_MAX_ATTEMPTS');
-    }
-    
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { otpAttempts: updatedAttempts },
-    });
-    throw new AppError('Invalid verification code.', 400, 'INVALID_OTP');
-  }
-
-  console.log(`[OTP] Verification Success`);
+  console.log('[OTP] Verification Success');
   res.status(200).json({
     success: true,
     data: {
@@ -367,7 +403,14 @@ exports.resendOtp = asyncHandler(async (req, res) => {
   const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
   if (!user) {
-    throw new AppError('No account found with this email.', 404, 'EMAIL_NOT_FOUND');
+    await hashOTP(generateOTP());
+    console.log('[OTP] OTP resend request processed');
+    return res.status(200).json({
+      success: true,
+      data: {
+        message: GENERIC_OTP_SENT_MESSAGE,
+      },
+    });
   }
 
   const otp = generateOTP();
@@ -382,16 +425,16 @@ exports.resendOtp = asyncHandler(async (req, res) => {
     },
   });
 
-  console.log(`[OTP] Generated`);
+  console.log('[OTP] Generated');
 
   // Send email
   await sendOTP(normalizedEmail, otp);
-  console.log(`[OTP] Sent`);
+  console.log('[OTP] Sent');
 
   res.status(200).json({
     success: true,
     data: {
-      message: 'Verification code sent successfully.',
+      message: GENERIC_OTP_SENT_MESSAGE,
     },
   });
 });
@@ -404,52 +447,7 @@ exports.resetPassword = asyncHandler(async (req, res) => {
   }
 
   const normalizedEmail = email.toLowerCase().trim();
-  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
-
-  if (!user) {
-    throw new AppError('No account found with this email.', 404, 'EMAIL_NOT_FOUND');
-  }
-
-  if (!user.otpHash || !user.otpExpiresAt) {
-    throw new AppError('No active OTP verification session found. Please request a new code.', 400, 'NO_OTP_SESSION');
-  }
-
-  if (Date.now() > new Date(user.otpExpiresAt)) {
-    throw new AppError('Verification code has expired.', 400, 'OTP_EXPIRED');
-  }
-
-  if (user.otpAttempts >= 5) {
-    await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        otpHash: null,
-        otpExpiresAt: null,
-        otpAttempts: 0,
-      },
-    });
-    throw new AppError('Maximum verification attempts exceeded. Please request a new code.', 400, 'OTP_MAX_ATTEMPTS');
-  }
-
-  const isMatch = await compareOTP(otp, user.otpHash);
-  if (!isMatch) {
-    const updatedAttempts = user.otpAttempts + 1;
-    if (updatedAttempts >= 5) {
-      await prisma.user.update({
-        where: { id: user.id },
-        data: {
-          otpHash: null,
-          otpExpiresAt: null,
-          otpAttempts: 0,
-        },
-      });
-      throw new AppError('Maximum verification attempts exceeded. Please request a new code.', 400, 'OTP_MAX_ATTEMPTS');
-    }
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { otpAttempts: updatedAttempts },
-    });
-    throw new AppError('Invalid verification code.', 400, 'INVALID_OTP');
-  }
+  const user = await verifyUserOtpOrThrow(normalizedEmail, otp);
 
   // Password Validation
   assertStrongPassword(newPassword);
@@ -467,7 +465,7 @@ exports.resetPassword = asyncHandler(async (req, res) => {
     },
   });
 
-  console.log(`[PASSWORD] Updated Successfully`);
+  console.log('[PASSWORD] Updated Successfully');
 
   res.status(200).json({
     success: true,

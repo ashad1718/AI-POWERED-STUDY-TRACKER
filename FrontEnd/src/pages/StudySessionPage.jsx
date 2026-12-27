@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -37,26 +37,36 @@ const StudySessionPage = () => {
   const [customTimerVal,   setCustomTimerVal]   = useState('');
   const [customTimerUnit,  setCustomTimerUnit]  = useState('minutes');
   const timerRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // ── Fetch active subjects ──────────────────────────────────────────────────
-  const fetchActiveSubjects = async () => {
+  const fetchActiveSubjects = async (signal) => {
     setLoadingSubjects(true);
     try {
-      const res = await subjectAPI.getAll({ active: true });
+      const res = await subjectAPI.getAll({ active: true }, { signal });
+      if (signal?.aborted) return;
       const activeSubjects = res.data.data.subjects || [];
       setSubjects(activeSubjects);
       if (activeSubjects.length > 0) {
         setSelectedSubjectId(activeSubjects[0]._id);
       }
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || signal?.aborted) return;
       console.error('Failed to load active subjects');
     } finally {
-      setLoadingSubjects(false);
+      if (!signal?.aborted) setLoadingSubjects(false);
     }
   };
 
   // ── Fetch chapters when subject changes ────────────────────────────────────
-  const fetchChaptersForSubject = async (subId) => {
+  const fetchChaptersForSubject = async (subId, signal) => {
     if (!subId) {
       setChapters([]);
       setSelectedChapterId('');
@@ -64,36 +74,54 @@ const StudySessionPage = () => {
     }
     setLoadingChapters(true);
     try {
-      const res = await chapterAPI.getAll({ subjectId: subId });
+      const res = await chapterAPI.getAll({ subjectId: subId }, { signal });
+      if (signal?.aborted) return;
       const chaptersList = res.data.data.chapters || [];
       setChapters(chaptersList);
       setSelectedChapterId(''); // default to empty (general study)
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || signal?.aborted) return;
       console.error('Failed to load chapters');
     } finally {
-      setLoadingChapters(false);
+      if (!signal?.aborted) setLoadingChapters(false);
     }
   };
 
   useEffect(() => {
+    const controller = new AbortController();
     const checkSemester = async () => {
       try {
-        const res = await semesterAPI.getProgress();
+        const res = await semesterAPI.getProgress({ signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (res.data?.success) {
           setSemesterExists(res.data.data.semesterExists);
         }
       } catch (err) {
+        if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
         console.error('Failed to verify semester existence');
       } finally {
-        setSemesterLoading(false);
+        if (!controller.signal.aborted) setSemesterLoading(false);
       }
     };
-    checkSemester();
-    fetchActiveSubjects();
+    const timer = window.setTimeout(() => {
+      void checkSemester();
+      void fetchActiveSubjects(controller.signal);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, []);
 
   useEffect(() => {
-    fetchChaptersForSubject(selectedSubjectId);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void fetchChaptersForSubject(selectedSubjectId, controller.signal);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [selectedSubjectId]);
 
   const changePresetMinutes = (mins) => {
@@ -124,13 +152,13 @@ const StudySessionPage = () => {
   }, [timerActive, selectedTimerMins, selectedSubjectId, selectedChapterId]);
 
   // ── Core log function — calls real API ────────────────────────────────────
-  const logSession = async (mins, subjectId, chapterId, logDate = null) => {
+  async function logSession(mins, subjectId, chapterId, logDate = null) {
     if (!subjectId) {
-      setError('Please select a subject to log your study session.');
+      if (mountedRef.current) setError('Please select a subject to log your study session.');
       return;
     }
     const targetDate = logDate || new Date().toISOString().split('T')[0];
-    setError('');
+    if (mountedRef.current) setError('');
     try {
       const payload = {
         subjectId,
@@ -143,6 +171,7 @@ const StudySessionPage = () => {
       
       await sessionAPI.create(payload);
       window.dispatchEvent(new CustomEvent('analytics-refresh'));
+      if (!mountedRef.current) return;
       setSuccess(true);
       setTimeout(() => {
         setSuccess(false);
@@ -150,7 +179,7 @@ const StudySessionPage = () => {
     } catch (err) {
       setError(err.response?.data?.error?.message || 'Failed to log session. Please try again.');
     }
-  };
+  }
 
   // ── Form Submit ────────────────────────────────────────────────────────────
   const handleSubmitForm = async (e) => {
@@ -246,12 +275,13 @@ const StudySessionPage = () => {
               <form onSubmit={handleSubmitForm} className="space-y-5">
                 {/* Subject Dropdown */}
                 <div className="space-y-2">
-                  <label className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">Subject</label>
+                   <label htmlFor="study-subject" className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">Subject</label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-500">
                       <BookOpen className="w-4 h-4" />
                     </div>
-                    <select
+                     <select
+                       id="study-subject"
                       value={selectedSubjectId}
                       onChange={(e) => setSelectedSubjectId(e.target.value)}
                       className="glass-input w-full pl-10 pr-10 py-3 text-sm rounded-xl focus:outline-none appearance-none bg-[#0F172A] border border-white/10 text-white cursor-pointer"
@@ -271,14 +301,15 @@ const StudySessionPage = () => {
 
                 {/* Chapter Dropdown */}
                 <div className="space-y-2">
-                  <label className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">
+                   <label htmlFor="study-chapter" className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">
                     Chapter / Topic {loadingChapters && <span className="text-gray-500 text-[10px] animate-pulse">(loading...)</span>}
                   </label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-500">
                       <Layers className="w-4 h-4" />
                     </div>
-                    <select
+                     <select
+                       id="study-chapter"
                       value={selectedChapterId}
                       onChange={(e) => setSelectedChapterId(e.target.value)}
                       className="glass-input w-full pl-10 pr-10 py-3 text-sm rounded-xl focus:outline-none appearance-none bg-[#0F172A] border border-white/10 text-white cursor-pointer"
@@ -298,7 +329,7 @@ const StudySessionPage = () => {
 
                 <div className="space-y-2">
                   <div className="flex justify-between items-center">
-                    <label className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">
+                     <label htmlFor="study-duration" className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">
                       Duration ({durationUnit === 'hours' ? 'Hours' : 'Minutes'})
                     </label>
                     <div className="flex bg-white/5 p-0.5 rounded-lg border border-white/5">
@@ -313,7 +344,7 @@ const StudySessionPage = () => {
                   </div>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-500"><Clock className="w-4 h-4" /></div>
-                    <input type="number" required step={durationUnit === 'hours' ? '0.1' : '1'}
+                     <input id="study-duration" type="number" required step={durationUnit === 'hours' ? '0.1' : '1'}
                       min={durationUnit === 'hours' ? '0.1' : '1'} max={durationUnit === 'hours' ? '24' : '1440'}
                       value={durationVal} onChange={(e) => setDurationVal(e.target.value)}
                       className="glass-input w-full pl-10 pr-4 py-3 text-sm rounded-xl focus:outline-none bg-[#0F172A] border border-white/10 text-white"
@@ -322,10 +353,10 @@ const StudySessionPage = () => {
                 </div>
 
                 <div className="space-y-2">
-                  <label className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">Date</label>
+                   <label htmlFor="study-date" className="text-xs font-semibold text-gray-300 uppercase tracking-wider block">Date</label>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-500"><Calendar className="w-4 h-4" /></div>
-                    <input type="date" required value={date} onChange={(e) => setDate(e.target.value)}
+                     <input id="study-date" type="date" required value={date} onChange={(e) => setDate(e.target.value)}
                       className="glass-input w-full pl-10 pr-4 py-3 text-sm rounded-xl focus:outline-none bg-[#0F172A] border border-white/10 text-white" />
                   </div>
                 </div>
@@ -428,15 +459,18 @@ const StudySessionPage = () => {
               {/* Timer Controls */}
               <div className="flex items-center space-x-6 z-10">
                 <button onClick={() => changePresetMinutes(selectedTimerMins)}
+                  aria-label="Reset timer"
                   className="p-3 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white border border-white/5 rounded-xl transition-all duration-200 cursor-pointer" title="Reset">
                   <RotateCcw className="w-5 h-5" />
                 </button>
                 <button onClick={() => setTimerActive(!timerActive)}
+                  aria-label={timerActive ? 'Pause timer' : 'Start timer'}
                   className={`p-5 rounded-full text-white shadow-xl transition-all duration-300 hover:scale-105 cursor-pointer ${timerActive ? 'bg-red-500 hover:bg-red-600 shadow-red-500/20' : 'bg-[#5EEAD4] hover:opacity-90 text-[#070B14] shadow-[#5EEAD4]/20'}`}>
                   {timerActive ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
                 </button>
                 <button
                   onClick={() => logSession(selectedTimerMins, selectedSubjectId, selectedChapterId)}
+                  aria-label="Log current timer session"
                   className="p-3 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-[#5EEAD4] border border-white/5 rounded-xl transition-all duration-200 cursor-pointer" title="Log now">
                   <CheckCircle2 className="w-5 h-5" />
                 </button>

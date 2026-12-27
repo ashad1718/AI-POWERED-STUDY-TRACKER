@@ -104,37 +104,49 @@ exports.getPredictions = asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const userName = req.user.name;
 
-  // 1. Fetch active subjects
-  const activeSubjects = await prisma.subject.findMany({
-    where: {
-      userId,
-      active: true,
-      isArchived: false,
-      isDeleted: false,
-    },
-    orderBy: { order: 'asc' },
-  });
+  // 1. Fetch independent datasets in parallel with targeted projections.
+  const [activeSubjects, sessions, exams] = await Promise.all([
+    prisma.subject.findMany({
+      where: {
+        userId,
+        active: true,
+        isArchived: false,
+        isDeleted: false,
+      },
+      select: { id: true, name: true, order: true },
+      orderBy: { order: 'asc' },
+    }),
+    prisma.session.findMany({
+      where: { userId },
+      select: { subjectId: true, duration: true, date: true },
+    }),
+    prisma.exam.findMany({
+      where: { userId },
+      select: { id: true, subjectId: true, date: true },
+    }),
+  ]);
 
   const activeSubjectIds = activeSubjects.map(s => s.id);
 
-  // 2. Fetch non-deleted chapters for these subjects
-  const chapters = await prisma.chapter.findMany({
-    where: {
-      userId,
-      subjectId: { in: activeSubjectIds },
-      isDeleted: false,
-    },
+  // 2. Fetch non-deleted chapters for active subjects (skip empty IN ()).
+  const chapters = activeSubjectIds.length > 0
+    ? await prisma.chapter.findMany({
+        where: {
+          userId,
+          subjectId: { in: activeSubjectIds },
+          isDeleted: false,
+        },
+        select: { subjectId: true, completed: true },
+      })
+    : [];
+
+  const chaptersBySubject = new Map();
+  chapters.forEach((chapter) => {
+    const list = chaptersBySubject.get(chapter.subjectId) || [];
+    list.push(chapter);
+    chaptersBySubject.set(chapter.subjectId, list);
   });
 
-  // 3. Fetch all study sessions
-  const sessions = await prisma.session.findMany({
-    where: { userId },
-  });
-
-  // 4. Fetch all exams
-  const exams = await prisma.exam.findMany({
-    where: { userId },
-  });
   const examMap = {};
   exams.forEach(e => {
     examMap[e.subjectId] = e;
@@ -170,9 +182,10 @@ exports.getPredictions = asyncHandler(async (req, res) => {
   });
 
   // Calculate prediction for each subject
+  let totalRemainingMinutesNeeded = 0;
   const predictions = activeSubjects.map(subject => {
     const subId = subject.id;
-    const subChapters = chapters.filter(c => c.subjectId === subId);
+    const subChapters = chaptersBySubject.get(subId) || [];
     
     const totalChaps = subChapters.length;
     const completedChaps = subChapters.filter(c => c.completed).length;
@@ -206,6 +219,7 @@ exports.getPredictions = asyncHandler(async (req, res) => {
     }
 
     const totalMinutesNeeded = remainingChaps * timePerChapter;
+    totalRemainingMinutesNeeded += totalMinutesNeeded;
     
     let predictedCompletionDate = null;
     let daysToComplete = null;
@@ -258,23 +272,8 @@ exports.getPredictions = asyncHandler(async (req, res) => {
     };
   });
 
-  // Calculate Expected Semester Completion Date (sum of remaining time across all subjects)
+  // Calculate Expected Semester Completion Date from the accumulated remaining time.
   let expectedSemesterCompletionDate = null;
-  let totalRemainingMinutesNeeded = 0;
-  
-  predictions.forEach(p => {
-    // Default time per chapter is 120 mins
-    let timePerChapter = 120;
-    const subId = p.subjectId;
-    const subChapters = chapters.filter(c => c.subjectId === subId);
-    const completedForThisSub = subChapters.filter(c => c.completed);
-    const subMinutes = subjectTimeMap[subId] || 0;
-    
-    if (completedForThisSub.length > 0 && subMinutes > 0) {
-      timePerChapter = subMinutes / completedForThisSub.length;
-    }
-    totalRemainingMinutesNeeded += p.remainingChapters * timePerChapter;
-  });
 
   const totalRemainingChapters = predictions.reduce((sum, p) => sum + p.remainingChapters, 0);
 

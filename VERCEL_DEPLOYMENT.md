@@ -1,20 +1,37 @@
 # StudyAI Vercel Deployment Guide
 
-This guide describes how to deploy the StudyAI application (frontend and backend) to **Vercel** as a single unified project using Serverless Functions for the Express backend and static hosting for the React/Vite frontend.
+This guide describes how to deploy StudyAI (React/Vite frontend and Express/Prisma backend) to **Vercel** as a single unified project using Serverless Functions for the API and static hosting for the frontend.
+
+> **Environment isolation requirement:** Staging and production **must** use **separate Vercel projects** and **separate Neon PostgreSQL databases/branches**. Never copy production secrets or connection strings into staging.
 
 ---
 
-## ⚡ Deployment Checklist
+## ⚡ Environment Variable Checklist
 
-Before initiating the deployment in Vercel, ensure you have gathered the following secrets and environment variables:
+Set these in each Vercel project's settings (**never** commit `.env` files or real credentials):
 
-| Environment Variable | Where to find / What it is | Required for |
+| Environment Variable | Required / Optional | Notes |
 | :--- | :--- | :--- |
-| `DATABASE_URL` | Neon PostgreSQL database connection string (e.g., `postgresql://...`) | Database persistence |
-| `JWT_ACCESS_SECRET` | A secure, random string (e.g., generated with `openssl rand -base64 32`) | Access token signing |
-| `JWT_REFRESH_SECRET` | A secure, random string | Refresh token signing |
-| `GEMINI_API_KEY` | Google Gemini API Key | AI Study Coach & Planner features |
-| `NODE_ENV` | Set to `production` | Node.js production optimization |
+| `NODE_ENV` | Recommended | Set to `production` (Vercel also auto-sets `VERCEL` / `VERCEL_ENV`). |
+| `DATABASE_URL` | **Required** | Neon **pooled** connection string (`-pooler`) with `sslmode=verify-full&channel_binding=require`. Used at runtime by `BackEnd/config/prisma.js`. |
+| `DIRECT_URL` | **Required for CLI** (optional at Vercel runtime) | Neon **direct / unpooled** connection string with `sslmode=verify-full&channel_binding=require`. Preferred by `BackEnd/prisma.config.ts` for Prisma CLI migrations. |
+| `CLIENT_ORIGIN` | **Required** | Exact origin for that Vercel project, **without a trailing slash** (e.g., `https://<staging-project>.vercel.app` for staging, or your production origin for production). Used for credentialed CORS. |
+| `VITE_API_URL` | **Required** (build-time) | Same origin plus `/api/v1`, **without a trailing slash** (e.g., `https://<staging-project>.vercel.app/api/v1`). When unset outside `localhost`, the frontend uses same-origin relative fallbacks (`/api/v1` for REST, `/api` for Gemini) and never falls back to the production domain. |
+| `JWT_ACCESS_SECRET` | **Required** | Fresh random secret unique to the environment (e.g., `openssl rand -base64 32`). |
+| `JWT_REFRESH_SECRET` | **Required** | Separate fresh random secret unique to the environment. |
+| `JWT_ACCESS_EXPIRES_IN` | Optional | Defaults to `15m`. |
+| `JWT_REFRESH_EXPIRES_IN` | Optional | Defaults to `7d`. |
+| `GEMINI_API_KEY` | Required for AI features | Google Gemini API key (separate staging key recommended). Backend-only; never expose in frontend env vars. |
+| `GEMINI_MODEL` | Optional | Defaults to `gemini-3.5-flash-lite` (or another supported text-generation model). |
+| `SMTP_HOST` | Required for non-Gmail SMTP | Sandbox SMTP host for staging (if omitted, defaults to `smtp.gmail.com:465`). |
+| `SMTP_PORT` | Optional | Defaults to `587` when `SMTP_HOST` is set (`secure: true` automatically on `465`). |
+| `SMTP_USER` | Required for OTP / reset email | SMTP username (legacy alias: `EMAIL_USER`). |
+| `SMTP_PASS` | Required for OTP / reset email | SMTP password / token (legacy alias: `EMAIL_APP_PASSWORD`). |
+| `SMTP_FROM` | Optional | Defaults to `SMTP_USER` (legacy alias: `EMAIL_FROM`). |
+
+### Same-origin authentication note
+
+Refresh-token cookies are issued with `httpOnly: true`, `secure: true` (in production/Vercel runtimes), `sameSite: 'strict'`, and no `domain` attribute. Keep frontend and backend on the **same origin** inside a unified Vercel project so login, refresh, and logout cookies work reliably.
 
 ---
 
@@ -22,36 +39,44 @@ Before initiating the deployment in Vercel, ensure you have gathered the followi
 
 ### 1. Import Repository
 1. Log in to your [Vercel Dashboard](https://vercel.com).
-2. Click **Add New** > **Project**.
-3. Import your StudyAI GitHub repository.
+2. Click **Add New** > **Project** and import the StudyAI GitHub repository.
+3. For staging, create a **dedicated staging project** configured to deploy from the `staging` branch. Keep production in its own separate Vercel project on `main`.
 
 ### 2. Configure Project Settings
-In the **Configure Project** window:
-- **Framework Preset**: Select **Vite**. The checked-in `vercel.json` also sets `framework: "vite"` so Vercel does not classify the root `api/index.js` Express function as the project framework.
-- **Root Directory**: Leave as the **root directory** of your repository (`./` or `/`). Do *not* select `FrontEnd` or `BackEnd` as the root, as our configuration wraps both from the project root.
-- **Build and Development Settings**:
-  - The checked-in `vercel.json` installs the frontend and backend dependencies, generates the Prisma Client, and builds the frontend into `dist/`.
-- **Environment Variables**:
-  - Add all environment variables listed in the checklist above (`DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `GEMINI_API_KEY`, and `NODE_ENV=production`).
+- **Framework Preset**: **Vite** (also pinned in `vercel.json`).
+- **Root Directory**: Repository root (`./`). Do *not* select `FrontEnd` or `BackEnd`.
+- **Install / Build / Output**: Managed by `vercel.json`:
+  - Install: `npm install && npm install --prefix BackEnd --omit=dev && npm install --prefix FrontEnd`
+  - Build: `npm run prisma:generate --prefix BackEnd && npm run build --prefix FrontEnd -- --outDir ../dist`
+  - Output Directory: `dist`
+- **Routing**: `vercel.json` rewrites `/api/(.*)` to `api/index.js` and all other paths to `/index.html`.
+- **Serverless timeout (`maxDuration`)**: Not pinned in `vercel.json`. Verify your Vercel plan's effective function duration limit before adjusting database or Gemini timeouts.
 
-### 3. Click Deploy!
-Vercel will:
-1. Run `npm install` at the root.
-2. Run the checked-in Vercel build command, which generates the Prisma Client and builds the Vite frontend.
-3. Automatically serve the built static assets from `/dist` on your custom Vercel domain.
-4. Route all `/api/*` traffic to the Serverless Function at `api/index.js`, which connects to Neon PostgreSQL through Prisma and fires up the Express router.
+### 3. Deploy & Smoke Test
+After deploying staging, measure cold-start `/api/health`, first authenticated DB query (for Neon scale-to-zero latency vs. the pool timeout in `BackEnd/config/prisma.js`), warm query latency, auth cookie refresh flow, and AI endpoints. Note that `express-rate-limit` currently uses in-memory storage (per-instance only on Vercel).
 
-### Prisma and database migrations
+---
 
-The backend uses Prisma **7.8.0** with PostgreSQL on Neon:
+## 🗄️ Prisma, Neon TLS & Migration History
 
-- `BackEnd/prisma.config.ts` supplies `DATABASE_URL` to Prisma CLI commands.
-- `BackEnd/config/prisma.js` uses `@prisma/adapter-pg` with the same `DATABASE_URL` for the application client.
-- Prisma Client generation runs during the backend package `postinstall` and is repeated by the root and Vercel build commands.
+The backend uses Prisma **7.8.0** with `@prisma/adapter-pg` on Neon PostgreSQL:
 
-There is currently **no committed Prisma migration history** under `BackEnd/prisma/migrations/`. Production deployment therefore does **not** run `prisma migrate deploy` or `prisma db push`; Vercel only generates the client and builds the frontend. This avoids changing an existing Neon database based on an unverified baseline.
+- **Runtime (`BackEnd/config/prisma.js`):** Uses pooled `DATABASE_URL` only, enforces `ssl: { rejectUnauthorized: true }` with `sslmode=verify-full&channel_binding=require`, and applies conservative pool limits (`max: 2` on Vercel, `max: 5` elsewhere).
+- **CLI (`BackEnd/prisma.config.ts`):** Prefers `DIRECT_URL` (unpooled) and falls back to `DATABASE_URL` only when `DIRECT_URL` is unset.
+- **Migration history (`BackEnd/prisma/migrations/`):** Contains `migration_lock.toml` (`provider = "postgresql"`) and the reviewed baseline migration `00000000000000_baseline/migration.sql`.
 
-Before introducing the first migration, an operator must explicitly identify the intended Neon database, take an appropriate backup, and inspect it using read-only commands. From `BackEnd/`, with `DATABASE_URL` set only to that verified target, review both migration status and the schema diff:
+Vercel builds run `prisma generate` only and **never** run `prisma migrate deploy` or `prisma db push`.
+
+### Initializing an empty database (e.g., staging)
+From `BackEnd/`, with `DIRECT_URL` pointing to the verified empty target database:
+
+```bash
+npx prisma migrate deploy --config prisma.config.ts
+npx prisma migrate status --config prisma.config.ts
+```
+
+### Baselining an existing database (e.g., production)
+Before running any migration command against an existing database, take a Neon backup/snapshot and run read-only verification first:
 
 ```bash
 npx prisma migrate status --config prisma.config.ts
@@ -61,35 +86,23 @@ npx prisma migrate diff \
   --to-schema=prisma/schema.prisma
 ```
 
-Do not apply the generated diff automatically. If the live schema exactly matches this Prisma schema and the database has no Prisma migration history, create a reviewed baseline migration from the schema, then mark that baseline as applied with `prisma migrate resolve --applied <migration-name>`; this records history without replaying the baseline SQL against existing data. For example, after that exact-match review and explicit approval, the baseline SQL can be generated locally with:
+Only after confirming the live schema matches `prisma/schema.prisma` and receiving explicit approval, record the baseline without replaying SQL:
 
 ```bash
-mkdir -p prisma/migrations/00000000000000_baseline
-npx prisma migrate diff \
-  --config prisma.config.ts \
-  --from-empty \
-  --to-schema=prisma/schema.prisma \
-  --script > prisma/migrations/00000000000000_baseline/migration.sql
 npx prisma migrate resolve \
   --config prisma.config.ts \
   --applied 00000000000000_baseline
 ```
 
-The generated SQL must be reviewed and committed, but must not be executed against the existing database as part of baselining. If the diff shows any discrepancy, reconcile it with a separately reviewed migration plan first. Never use `migrate reset`, `db push`, or an unverified `DATABASE_URL` for this process.
-
-Once a verified baseline exists, future migrations should be created against a disposable development database, committed under `BackEnd/prisma/migrations/`, reviewed, and applied by an explicitly approved release step targeting the intended Neon environment. Do not add migration execution to the Vercel build until that baseline and target verification are complete.
+Never run `prisma migrate reset`, `prisma db push`, or unverified database commands against staging or production.
 
 ---
 
 ## 🛠️ Local Testing (Optional)
 
-If you want to test the serverless routing locally before committing changes:
-1. Install the Vercel CLI:
-   ```bash
-   npm install -g vercel
-   ```
-2. Link the project and start the local development server:
-   ```bash
-   vercel dev
-   ```
-This will run both your static assets and serverless functions concurrently on a local port (usually `http://localhost:3000`), mirroring Vercel's production environment.
+To test serverless routing locally:
+```bash
+npm install -g vercel
+vercel dev
+```
+This runs the static frontend and `api/index.js` together on a local port, mirroring Vercel's same-origin routing.

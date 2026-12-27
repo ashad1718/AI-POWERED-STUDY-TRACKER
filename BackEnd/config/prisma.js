@@ -4,14 +4,81 @@ const { PrismaClient } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { Pool } = require('pg');
 const bcrypt = require('bcryptjs');
+const { isVercelRuntime } = require('./runtime');
 
-// Configure connection pool and driver adapter for Prisma v7 compatibility
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }, // neon ssl mode setup
-});
-const adapter = new PrismaPg(pool);
-const prisma = new PrismaClient({ adapter });
+const GLOBAL_DB_KEY = '__studyaiDb';
+
+const getSafeErrorSummary = (error) => {
+  const errorName = error?.name || error?.constructor?.name || 'Error';
+  const errorCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
+    ? ` (${error.code})`
+    : '';
+  return `${errorName}${errorCode}`;
+};
+
+// Conservative pool limits tailored for Neon PostgreSQL + Vercel serverless.
+// - On Vercel: max=2 avoids multiplying default max=10 across concurrent warm
+//   instances while still allowing a pair of parallel queries per invocation.
+// - Outside Vercel: max=5 suits a single long-lived Node process safely.
+// - idleTimeoutMillis releases idle clients quickly so Neon can scale to zero.
+// - connectionTimeoutMillis fails fast rather than hanging until platform timeout.
+// - maxUses periodically recycles connections on long-lived processes.
+const POOL_CONFIG = {
+  max: isVercelRuntime() ? 2 : 5,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 5_000,
+  maxUses: 7_500,
+};
+
+const getOrCreateDatabase = () => {
+  if (globalThis[GLOBAL_DB_KEY]) {
+    return globalThis[GLOBAL_DB_KEY];
+  }
+
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!connectionString) {
+    throw new Error('Database configuration is incomplete. DATABASE_URL is required.');
+  }
+
+  // Enforce strict TLS certificate and hostname verification for Neon PostgreSQL.
+  // Explicitly setting `rejectUnauthorized: true` prevents URL parameters such as
+  // `sslmode=require` or `ssl=no-verify` from weakening certificate verification.
+  const pool = new Pool({
+    connectionString,
+    ssl: { rejectUnauthorized: true },
+    ...POOL_CONFIG,
+  });
+
+  // Prevent unhandled 'error' events from idle clients (e.g. Neon scale-to-zero)
+  // from crashing the Node process. Log only safe error metadata.
+  pool.on('error', (err) => {
+    console.error(`[DB POOL] Idle client error: ${getSafeErrorSummary(err)}`);
+  });
+
+  const adapter = new PrismaPg(pool);
+  const prisma = new PrismaClient({ adapter });
+
+  const instance = { pool, prisma };
+  globalThis[GLOBAL_DB_KEY] = instance;
+  return instance;
+};
+
+const { pool, prisma } = getOrCreateDatabase();
+
+let poolClosePromise = null;
+const closePool = async () => {
+  if (!poolClosePromise) {
+    poolClosePromise = (async () => {
+      if (typeof pool?.end === 'function' && !pool.ended) {
+        await pool.end();
+      }
+      if (globalThis[GLOBAL_DB_KEY]?.pool === pool) {
+        delete globalThis[GLOBAL_DB_KEY];
+      }
+    })();
+  }
+  return poolClosePromise;
+};
 
 /**
  * toPublicJSON
@@ -49,6 +116,9 @@ const hashPassword = async (password) => {
 
 module.exports = {
   prisma,
+  pool,
+  closePool,
+  POOL_CONFIG,
   toPublicJSON,
   comparePassword,
   hashPassword,

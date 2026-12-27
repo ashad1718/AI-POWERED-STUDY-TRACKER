@@ -1,12 +1,17 @@
 import axios from 'axios';
 import { refreshAccessToken } from './api';
 
-const getGeminiBaseURL = () => {
-  if (import.meta.env.VITE_API_URL) {
-    return import.meta.env.VITE_API_URL.replace('/v1', '');
+export const getGeminiBaseURL = ({
+  configuredURL = import.meta.env.VITE_API_URL,
+  hostname = typeof window !== 'undefined' ? window.location.hostname : 'localhost',
+} = {}) => {
+  const normalizedURL = configuredURL?.trim().replace(/\/+$/, '');
+  if (normalizedURL) {
+    return normalizedURL.replace(/\/v1$/, '');
   }
-  if (typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
-    return 'https://ai-powered-study-tracker.vercel.app/api';
+  const isLocalDev = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (!isLocalDev) {
+    return '/api';
   }
   return 'http://localhost:5000/api';
 };
@@ -16,6 +21,7 @@ const getGeminiBaseURL = () => {
 const geminiApi = axios.create({
   baseURL:         getGeminiBaseURL(),
   withCredentials: true,
+  timeout:         30000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -31,6 +37,7 @@ geminiApi.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    if (!originalRequest) return Promise.reject(error);
 
     if (
       error.response?.status === 401 &&
@@ -53,6 +60,6 @@ geminiApi.interceptors.response.use(
 );
 
 export const geminiAPI = {
-  analyze: () => geminiApi.post('/ai/analyze'),
-  chat: (message) => geminiApi.post('/ai/chat', { message }),
+  analyze: (config) => geminiApi.post('/ai/analyze', undefined, config),
+  chat: (message, config) => geminiApi.post('/ai/chat', { message }, config),
 };

@@ -1,11 +1,11 @@
-
 'use strict';
 
 const path = require('path');
+const { isProductionRuntime } = require('../BackEnd/config/runtime');
 
-// Load local environment variables for development.
+// Load local environment variables for development only.
 // Vercel supplies environment variables through its project settings.
-if (process.env.NODE_ENV !== 'production') {
+if (!isProductionRuntime()) {
   require('dotenv').config({
     path: path.join(__dirname, '../BackEnd/.env'),
   });
@@ -16,6 +16,14 @@ const { prisma } = require('../BackEnd/config/prisma');
 const { initGemini } = require('../BackEnd/services/gemini.service');
 
 let initializationPromise;
+
+const getSafeErrorSummary = (error) => {
+  const errorName = error?.name || error?.constructor?.name || 'Error';
+  const errorCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
+    ? ` (${error.code})`
+    : '';
+  return `${errorName}${errorCode}`;
+};
 
 async function initializeServices() {
   console.log('[SERVERLESS] Initialising database and Gemini service...');
@@ -42,8 +50,7 @@ module.exports = async (req, res) => {
     await initializationPromise;
     return app(req, res);
   } catch (error) {
-    const errorName = error?.name || error?.constructor?.name || 'Error';
-    console.error(`[SERVERLESS] Initialisation failed: ${errorName}`);
+    console.error(`[SERVERLESS] Initialisation failed: ${getSafeErrorSummary(error)}`);
     const message = 'Service temporarily unavailable. Please try again later.';
 
     return res.status(503).json({

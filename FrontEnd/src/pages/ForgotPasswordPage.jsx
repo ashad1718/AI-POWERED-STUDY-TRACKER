@@ -26,7 +26,7 @@ const ForgotPasswordPage = () => {
           state: {
             email: email.trim().toLowerCase(),
             purpose: 'password_reset',
-            message: 'Verification code sent successfully.',
+            message: data.data.message,
           },
         });
       }, 1200);

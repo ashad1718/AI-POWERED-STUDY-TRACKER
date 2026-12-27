@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { geminiAPI } from '../services/geminiApi';
 
 /**
@@ -17,25 +17,33 @@ export const useGeminiAnalysis = () => {
   const [loading,     setLoading]     = useState(false);
   const [error,       setError]       = useState(null);
   const [hasAnalysed, setHasAnalysed] = useState(false);
+  const requestControllerRef = useRef(null);
+
+  useEffect(() => () => requestControllerRef.current?.abort(), []);
 
   const analyze = useCallback(async () => {
+    requestControllerRef.current?.abort();
+    const controller = new AbortController();
+    requestControllerRef.current = controller;
     setLoading(true);
     setError(null);
 
     try {
-      const res    = await geminiAPI.analyze();
+      const res    = await geminiAPI.analyze({ signal: controller.signal });
+      if (controller.signal.aborted) return;
       const result = res.data.data;
 
       setData(result);
       setHasAnalysed(true);
     } catch (err) {
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
       const msg =
         err.response?.data?.error?.message ||
         err.message ||
         'AI analysis failed. Please try again.';
       setError(msg);
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, []);
 

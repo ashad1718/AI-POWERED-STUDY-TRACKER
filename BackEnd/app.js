@@ -24,42 +24,47 @@ const semesterRoutes    = require('./routes/semester.routes');
 const examRoutes        = require('./routes/exam.routes');
 const plannerRoutes     = require('./routes/planner.routes');
 const { isLocalDebugEnvironment } = require('./config/debug');
+const { isDevelopmentRuntime, isProductionRuntime, getTrustProxySetting } = require('./config/runtime');
 
 const app = express();
 
+// Trust only the verified proxy hop count (1 on Vercel; false by default elsewhere).
+app.set('trust proxy', getTrustProxySetting());
+
 app.use(helmet());
+const configuredClientOrigin = process.env.CLIENT_ORIGIN
+  ?.trim()
+  .replace(/\/$/, '');
 const allowedOrigins = [];
-if (process.env.NODE_ENV === 'development') {
+if (isDevelopmentRuntime()) {
   allowedOrigins.push(
     'http://localhost:5173',
     'http://localhost:3000',
   );
 }
-if (process.env.CLIENT_ORIGIN) {
-  allowedOrigins.push(process.env.CLIENT_ORIGIN);
+if (configuredClientOrigin) {
+  allowedOrigins.push(configuredClientOrigin);
 }
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow requests with no origin (like mobile apps, curl, postman, etc.)
-      if (!origin) return callback(null, true);
-      
-      const isAllowed = allowedOrigins.includes(origin);
-                        
-      if (isAllowed) {
-        return callback(null, true);
-      } else {
-        return callback(new Error('Not allowed by CORS'), false);
-      }
-    },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true,
-  })
-);
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow requests with no origin (like mobile apps, curl, postman, etc.)
+    if (!origin) return callback(null, true);
 
-if (process.env.NODE_ENV === 'development') {
+    if (allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(new Error('Not allowed by CORS'), false);
+  },
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+};
+
+app.use(cors(corsOptions));
+
+if (isDevelopmentRuntime()) {
   app.use(morgan('dev'));
 } else {
   app.use(morgan('combined'));
@@ -71,7 +76,7 @@ app.use(cookieParser());
 
 
 
-if (process.env.NODE_ENV !== 'development') {
+if (isProductionRuntime()) {
   app.use('/api/', apiLimiter);
 } else {
   console.log('⚠️ [DEV] Rate limiter bypassed');
@@ -82,7 +87,7 @@ app.get('/api/health', (req, res) => {
     success: true,
     data: {
       status:      'ok',
-      environment: process.env.NODE_ENV,
+      environment: isProductionRuntime() ? 'production' : process.env.NODE_ENV,
       timestamp:   new Date().toISOString(),
       gemini:      !!process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'your_gemini_api_key_here',
     },
@@ -106,8 +111,8 @@ if (isLocalDebugEnvironment()) {
 }
 app.use('/api/v1/exams',                       examRoutes);
 app.use('/api/exams',                          examRoutes);
-app.use('/api/v1/planner',                     plannerRoutes);
-app.use('/api/planner',                        plannerRoutes);
+app.use('/api/v1/planner',       geminiLimiter, plannerRoutes);
+app.use('/api/planner',          geminiLimiter, plannerRoutes);
 
 app.all('*', (req, res, next) => {
   next(new AppError(`Route ${req.method} ${req.originalUrl} not found`, 404, 'NOT_FOUND'));

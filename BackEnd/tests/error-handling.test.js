@@ -257,6 +257,29 @@ test('unexpected production errors are generic while development keeps diagnosti
   assert.match(developmentResponse.body.error.stack, /development diagnostic/);
 });
 
+test('Vercel runtime uses production-safe error responses even if NODE_ENV is misconfigured', async () => {
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  try {
+    const response = await requestThroughErrorHandler(
+      new Error('internal Vercel implementation detail'),
+      { environment: 'development' }
+    );
+
+    assert.equal(response.statusCode, 500);
+    assert.deepEqual(response.body, {
+      success: false,
+      error: {
+        message: 'Something went wrong. Please try again later.',
+        code: 'INTERNAL_ERROR',
+      },
+    });
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+  }
+});
+
 test('asyncHandler forwards rejected and synchronous controller failures', async () => {
   const rejectedResponse = await requestThroughErrorHandler(
     new Error('rejected controller failure'),

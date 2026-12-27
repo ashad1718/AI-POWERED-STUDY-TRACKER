@@ -70,6 +70,10 @@ const authRoutes = loadWithStubs('../routes/auth.routes.js', {
   '../middleware/auth.middleware': { protect },
   '../middleware/rateLimiter.middleware': {
     authLimiter: recordMiddleware('authLimiter'),
+    loginLimiter: recordMiddleware('loginLimiter'),
+    registerLimiter: recordMiddleware('registerLimiter'),
+    otpRequestLimiter: recordMiddleware('otpRequestLimiter'),
+    otpVerifyLimiter: recordMiddleware('otpVerifyLimiter'),
     logAuthRateLimit: recordMiddleware('logAuthRateLimit'),
   },
 });
@@ -113,13 +117,27 @@ const request = async (url, body, { method = 'POST', authenticated = true } = {}
   return { status: response.status, body: await response.json() };
 };
 
-const assertRejected = (response, expectedTrace = ['authLimiter', 'logAuthRateLimit']) => {
+const assertRejected = (response, expectedTrace) => {
   assert.equal(response.status, 400);
   assert.equal(response.body.success, false);
   assert.equal(response.body.error.code, 'VALIDATION_ERROR');
   assert.equal(typeof response.body.error.message, 'string');
-  assert.deepEqual(trace, expectedTrace, 'Invalid input must not reach the controller');
+  if (expectedTrace) {
+    assert.deepEqual(trace, expectedTrace, 'Invalid input must not reach the controller');
+  } else {
+    assert.equal(trace.length, 2, 'Invalid input must stop at rate limiter + logAuthRateLimit');
+    assert.equal(trace[1], 'logAuthRateLimit');
+  }
   assert.equal(receivedBody, undefined);
+};
+
+const routeLimiters = {
+  register: 'registerLimiter',
+  login: 'loginLimiter',
+  'forgot-password': 'otpRequestLimiter',
+  'verify-otp': 'otpVerifyLimiter',
+  'resend-otp': 'otpRequestLimiter',
+  'reset-password': 'otpVerifyLimiter',
 };
 
 const validBodies = {
@@ -162,7 +180,7 @@ for (const prefix of ['/api/v1/auth', '/api/auth']) {
       const response = await request(`${prefix}/login`, { ...validBodies.login, password });
       assert.equal(response.status, 200);
       assert.equal(receivedBody.password === password, true, 'Login must not rewrite passwords');
-      assert.deepEqual(trace, ['authLimiter', 'logAuthRateLimit', 'login']);
+      assert.deepEqual(trace, ['loginLimiter', 'logAuthRateLimit', 'login']);
     }
   });
 
@@ -182,7 +200,7 @@ for (const prefix of ['/api/v1/auth', '/api/auth']) {
       for (const purpose of [undefined, 'password_reset', 'email_verification']) {
         const response = await request(`${prefix}/${route}`, { ...validBodies[route], purpose });
         assert.equal(response.status, 200);
-        assert.deepEqual(trace, ['authLimiter', 'logAuthRateLimit', actions[route]]);
+        assert.deepEqual(trace, [routeLimiters[route], 'logAuthRateLimit', actions[route]]);
       }
       for (const purpose of [null, 'unsupported', true, {}, ['password_reset']]) {
         assertRejected(await request(`${prefix}/${route}`, { ...validBodies[route], purpose }));
@@ -197,7 +215,7 @@ for (const prefix of ['/api/v1/auth', '/api/auth']) {
         assert.equal(response.status, route === 'register' ? 201 : 200);
         // Controllers already lowercase emails; dots, aliases, and domains must survive validation.
         assert.equal(receivedBody.email.toLowerCase() === email.toLowerCase(), true);
-        assert.deepEqual(trace, ['authLimiter', 'logAuthRateLimit', actions[route]]);
+        assert.deepEqual(trace, [routeLimiters[route], 'logAuthRateLimit', actions[route]]);
       }
     }
   });

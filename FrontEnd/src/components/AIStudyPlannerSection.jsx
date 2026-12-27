@@ -1,45 +1,63 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, Clock, RefreshCw, BookOpen, AlertTriangle, Zap, Calendar, ListOrdered } from 'lucide-react';
-import GlassCard from './GlassCard';
 import { plannerAPI } from '../services/api';
 
 const AIStudyPlannerSection = () => {
   const [activeTab, setActiveTab] = useState('daily'); // 'daily' | 'weekly'
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [loading, setLoading] = useState({ daily: false, weekly: false });
+  const [errors, setErrors] = useState({ daily: '', weekly: '' });
   const [dailyData, setDailyData] = useState(null);
   const [weeklyData, setWeeklyData] = useState(null);
+  const controllersRef = useRef({});
 
-  const fetchPlan = async (tab, forceRefresh = false) => {
-    setLoading(true);
-    setError('');
+  const fetchPlan = async (tab) => {
+    controllersRef.current[tab]?.abort();
+    const controller = new AbortController();
+    controllersRef.current[tab] = controller;
+    setLoading((current) => ({ ...current, [tab]: true }));
+    setErrors((current) => ({ ...current, [tab]: '' }));
     try {
       if (tab === 'daily') {
-        const res = await plannerAPI.getDaily(!forceRefresh);
+        const res = await plannerAPI.getDaily(false, { signal: controller.signal });
         setDailyData(res.data.data);
       } else {
-        const res = await plannerAPI.getWeekly(!forceRefresh);
+        const res = await plannerAPI.getWeekly(false, { signal: controller.signal });
         setWeeklyData(res.data.data);
       }
     } catch (err) {
-      setError(err.response?.data?.error?.message || err.message || 'Failed to generate plan.');
+      if (err.code === 'ERR_CANCELED' || controller.signal.aborted) return;
+      setErrors((current) => ({
+        ...current,
+        [tab]: err.response?.data?.error?.message || err.message || 'Failed to generate plan.',
+      }));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading((current) => ({ ...current, [tab]: false }));
+      }
     }
   };
 
   // Fetch initial plans silently on load
   useEffect(() => {
-    fetchPlan('daily', false);
-    fetchPlan('weekly', false);
+    const timer = window.setTimeout(() => {
+      void fetchPlan('daily');
+      void fetchPlan('weekly');
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => () => {
+    Object.values(controllersRef.current).forEach((controller) => controller?.abort());
   }, []);
 
   const handleRegenerate = () => {
-    fetchPlan(activeTab, true);
+    fetchPlan(activeTab);
   };
 
   const currentData = activeTab === 'daily' ? dailyData : weeklyData;
+  const isLoading = loading[activeTab];
+  const error = errors[activeTab];
   const isEmpty = !currentData || currentData.isEmpty;
 
   return (
@@ -97,7 +115,7 @@ const AIStudyPlannerSection = () => {
               </button>
             </div>
 
-            {!isEmpty && !loading && (
+            {!isEmpty && !isLoading && (
               <button
                 onClick={handleRegenerate}
                 className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#5EEAD4] border border-[#5EEAD4]/20 rounded-xl hover:bg-[#5EEAD4]/10 transition-all cursor-pointer"
@@ -111,7 +129,7 @@ const AIStudyPlannerSection = () => {
 
         {/* Content Area */}
         <AnimatePresence mode="wait">
-          {loading ? (
+          {isLoading ? (
             <motion.div
               key="loading"
               initial={{ opacity: 0 }}
@@ -135,7 +153,7 @@ const AIStudyPlannerSection = () => {
               </div>
               <p className="text-xs text-gray-400 max-w-sm">{error}</p>
               <button
-                onClick={() => fetchPlan(activeTab, true)}
+                onClick={() => fetchPlan(activeTab)}
                 className="px-4 py-2 text-xs font-semibold bg-[#5EEAD4] text-[#070B14] rounded-xl hover:scale-[1.02] transition-all cursor-pointer"
               >
                 Try Again

@@ -11,6 +11,8 @@ const getErrorName = (error) => error?.name || error?.constructor?.name || 'Erro
 const createShutdownHandler = ({
   getServer = () => null,
   prisma,
+  pool,
+  closePool,
   logger = console,
   exit = process.exit,
   timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
@@ -62,6 +64,24 @@ const createShutdownHandler = ({
         } catch (error) {
           exitCode = 1;
           logger.error?.(`[SHUTDOWN] Database disconnect failed: ${getErrorName(error)}`);
+        }
+      }
+
+      if (typeof closePool === 'function') {
+        try {
+          await closePool();
+          logger.log?.('[SHUTDOWN] Database pool closed');
+        } catch (error) {
+          exitCode = 1;
+          logger.error?.(`[SHUTDOWN] Database pool close failed: ${getErrorName(error)}`);
+        }
+      } else if (pool && typeof pool.end === 'function' && !pool.ended) {
+        try {
+          await pool.end();
+          logger.log?.('[SHUTDOWN] Database pool closed');
+        } catch (error) {
+          exitCode = 1;
+          logger.error?.(`[SHUTDOWN] Database pool close failed: ${getErrorName(error)}`);
         }
       }
 

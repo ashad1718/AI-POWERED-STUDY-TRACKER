@@ -9,6 +9,11 @@ const { generateRecommendation } = require('../services/ai.service');
 exports.getRecommendation = asyncHandler(async (req, res) => {
   const sessions = await prisma.session.findMany({
     where: { userId: req.user.id },
+    select: {
+      date: true,
+      duration: true,
+      subject: true,
+    },
   });
 
   const allDates    = sessions.map((s) => s.date);

@@ -86,14 +86,11 @@ exports.createSubject = asyncHandler(async (req, res) => {
 
 // ─── PUT /api/v1/subjects/:id ─────────────────────────────────────────────────
 exports.updateSubject = asyncHandler(async (req, res) => {
-  const subject = await prisma.subject.findUnique({
-    where: { id: req.params.id },
+  const subject = await prisma.subject.findFirst({
+    where: { id: req.params.id, userId: req.user.id, isDeleted: false },
   });
 
   if (!subject) throw new AppError('Subject not found.', 404, 'NOT_FOUND');
-  if (subject.userId !== req.user.id) {
-    throw new AppError('You do not have permission to modify this subject.', 403, 'FORBIDDEN');
-  }
 
   const { name, active, isArchived, completionThreshold, completionRule, order } = req.body;
 
@@ -128,25 +125,23 @@ exports.updateSubject = asyncHandler(async (req, res) => {
 
 // ─── DELETE /api/v1/subjects/:id ──────────────────────────────────────────────
 exports.deleteSubject = asyncHandler(async (req, res) => {
-  const subject = await prisma.subject.findUnique({
-    where: { id: req.params.id },
+  const subject = await prisma.subject.findFirst({
+    where: { id: req.params.id, userId: req.user.id, isDeleted: false },
   });
 
   if (!subject) throw new AppError('Subject not found.', 404, 'NOT_FOUND');
-  if (subject.userId !== req.user.id) {
-    throw new AppError('You do not have permission to delete this subject.', 403, 'FORBIDDEN');
-  }
 
-  // Soft delete subject
-  await prisma.subject.update({
-    where: { id: req.params.id },
-    data: { isDeleted: true },
-  });
+  // Atomically soft-delete the subject and its non-deleted chapters.
+  await prisma.$transaction(async (tx) => {
+    await tx.subject.update({
+      where: { id: subject.id },
+      data: { isDeleted: true },
+    });
 
-  // Soft delete all chapters under this subject
-  await prisma.chapter.updateMany({
-    where: { subjectId: req.params.id, userId: req.user.id },
-    data: { isDeleted: true },
+    await tx.chapter.updateMany({
+      where: { subjectId: subject.id, userId: req.user.id, isDeleted: false },
+      data: { isDeleted: true },
+    });
   });
 
   res.status(200).json({

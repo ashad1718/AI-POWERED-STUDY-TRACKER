@@ -68,12 +68,23 @@ const loadApp = () => loadWithStubs('../app.js', {
   },
 });
 
-const request = async (app, { origin, url = '/api/v1/auth/sentinel' } = {}) => {
+const request = async (app, {
+  origin,
+  url = '/api/v1/auth/sentinel',
+  method = 'GET',
+  requestHeaders = {},
+} = {}) => {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
-    const headers = origin === undefined ? {} : { Origin: origin };
-    const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, { headers });
+    const headers = {
+      ...(origin === undefined ? {} : { Origin: origin }),
+      ...requestHeaders,
+    };
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+      method,
+      headers,
+    });
     return {
       status: response.status,
       allowOrigin: response.headers.get('access-control-allow-origin'),
@@ -148,6 +159,22 @@ test('local development origins work only in development', async () => {
   }
 });
 
+test('Vercel deployments do not treat development NODE_ENV as local development', async () => {
+  const previousVercel = process.env.VERCEL;
+  try {
+    setRuntime({ nodeEnv: 'development' });
+    process.env.VERCEL = '1';
+    const result = await request(loadApp(), { origin: 'http://localhost:5173' });
+
+    assert.notEqual(result.status, 200);
+    assert.equal(result.allowOrigin, null);
+  } finally {
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    restoreRuntime();
+  }
+});
+
 test('requests without an Origin header preserve the existing behavior without a wildcard', async () => {
   try {
     setRuntime({ nodeEnv: 'production', clientOrigin: configuredProductionOrigin });
@@ -156,6 +183,43 @@ test('requests without an Origin header preserve the existing behavior without a
     assert.equal(result.status, 200);
     assert.equal(result.allowOrigin, null);
     assert.notEqual(result.allowOrigin, '*');
+  } finally {
+    restoreRuntime();
+  }
+});
+
+test('trusted production origins pass credentialed OPTIONS preflight without a wildcard', async () => {
+  try {
+    setRuntime({ nodeEnv: 'production', clientOrigin: configuredProductionOrigin });
+    const result = await request(loadApp(), {
+      origin: configuredProductionOrigin,
+      method: 'OPTIONS',
+      requestHeaders: {
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type, Authorization',
+      },
+    });
+
+    assert.equal(result.status, 204);
+    assert.equal(result.allowOrigin, configuredProductionOrigin);
+    assert.equal(result.allowCredentials, 'true');
+    assert.notEqual(result.allowOrigin, '*');
+  } finally {
+    restoreRuntime();
+  }
+});
+
+test('configured origins tolerate deployment-setting whitespace and a trailing slash', async () => {
+  try {
+    setRuntime({
+      nodeEnv: 'production',
+      clientOrigin: `  ${configuredProductionOrigin}/  `,
+    });
+    const result = await request(loadApp(), { origin: configuredProductionOrigin });
+
+    assert.equal(result.status, 200);
+    assert.equal(result.allowOrigin, configuredProductionOrigin);
+    assert.equal(result.allowCredentials, 'true');
   } finally {
     restoreRuntime();
   }

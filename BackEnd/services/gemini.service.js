@@ -148,20 +148,30 @@ const resolveGeminiModel = async ({ refresh = false } = {}) => {
 
   const modelsToTry = getModelsToTry();
   const configured = modelsToTry[0] || aiConfig.PRIMARY_MODEL;
+  const availableCandidates = modelsToTry.filter((candidate) => modelIds.has(candidate));
 
-  if (modelIds.has(configured)) {
-    activeModel = configured;
+  if (availableCandidates.length > 0) {
+    activeModel = availableCandidates[0];
+    if (activeModel !== configured) {
+      console.warn(
+        `[GEMINI] Configured model "${configured}" is not available. Falling back to "${activeModel}".`
+      );
+    }
   } else {
-    const fallback = aiConfig.FALLBACK_MODELS.find((candidate) => modelIds.has(candidate));
-    activeModel = fallback || generativeModels[0]?.id || DEFAULT_GEMINI_MODEL;
+    activeModel = generativeModels[0]?.id || DEFAULT_GEMINI_MODEL;
     console.warn(
-      `[GEMINI] Configured model "${configured}" is not available. Falling back to "${activeModel}".`
+      `[GEMINI] Configured model "${configured}" and fallbacks are not available. Falling back to "${activeModel}".`
     );
   }
+
+  const availableModelsToTry = availableCandidates.length > 0
+    ? availableCandidates
+    : [activeModel];
 
   lastModelValidation = {
     configuredModel: configured,
     activeModel,
+    availableModelsToTry,
     apiVersion,
     checkedAt: new Date().toISOString(),
     availableModelCount: models.length,
@@ -176,22 +186,78 @@ const isModelNotFoundError = (err) => {
   return message.includes('not found') || message.includes('404') || message.includes('NOT_FOUND');
 };
 
-const generateGeminiText = async ({ contents, config = {} }) => {
+const MAX_MODEL_ATTEMPTS = 3;
+const MAX_RETRIES_PER_MODEL = 1;
+const PER_REQUEST_TIMEOUT_MS = 12000;
+const TOTAL_EXECUTION_BUDGET_MS = 25000;
+const BACKOFF_SCHEDULE_MS = [500, 1000];
+
+const getBudgetOptions = (overrides = {}) => ({
+  maxModelAttempts: overrides.maxModelAttempts ?? MAX_MODEL_ATTEMPTS,
+  maxRetriesPerModel: overrides.maxRetriesPerModel ?? MAX_RETRIES_PER_MODEL,
+  perRequestTimeoutMs: overrides.perRequestTimeoutMs ?? PER_REQUEST_TIMEOUT_MS,
+  totalExecutionBudgetMs: overrides.totalExecutionBudgetMs ?? TOTAL_EXECUTION_BUDGET_MS,
+  backoffScheduleMs: overrides.backoffScheduleMs ?? BACKOFF_SCHEDULE_MS,
+});
+
+const createTimeoutError = () => {
+  const err = new Error('UNAVAILABLE_TIMEOUT');
+  err.status = 503;
+  return err;
+};
+
+const generateGeminiText = async ({ contents, config = {}, _budget } = {}) => {
   const client = ensureGeminiClient();
-  const modelsToTry = getModelsToTry();
+  const budget = getBudgetOptions(_budget);
+  const deadline = Date.now() + budget.totalExecutionBudgetMs;
+  const getRemainingMs = () => deadline - Date.now();
+  let modelsToTry;
+
+  // Validate the configured model against the key's available generation
+  // models within the bounded execution budget. When discovery succeeds, avoid
+  // calling known-unavailable models. If discovery fails or times out, retain
+  // the static fallback sequence so a metadata failure does not block generation.
+  try {
+    const remainingMs = getRemainingMs();
+    if (remainingMs <= 0) {
+      throw createTimeoutError();
+    }
+    const validation = await callWithTimeout(
+      resolveGeminiModel(),
+      Math.min(budget.perRequestTimeoutMs, remainingMs)
+    );
+    modelsToTry = validation.availableModelsToTry?.length
+      ? validation.availableModelsToTry
+      : [validation.activeModel];
+  } catch (err) {
+    console.warn('[GEMINI] Model discovery unavailable; using configured model candidates');
+    modelsToTry = getModelsToTry();
+  }
+  modelsToTry = [...new Set(modelsToTry)].slice(0, budget.maxModelAttempts);
   let lastError = null;
 
   for (let m = 0; m < modelsToTry.length; m++) {
+    if (getRemainingMs() <= 0) {
+      lastError = lastError || createTimeoutError();
+      console.warn('[GEMINI] Total execution budget exhausted before next model');
+      break;
+    }
+
     const model = modelsToTry[m];
     let retries = 0;
-    const maxRetries = 3;
-    const backoffSchedule = [1000, 2000, 4000];
 
-    while (retries <= maxRetries) {
+    while (retries <= budget.maxRetriesPerModel) {
+      const remainingBeforeRequest = getRemainingMs();
+      if (remainingBeforeRequest <= 0) {
+        lastError = lastError || createTimeoutError();
+        console.warn('[GEMINI] Total execution budget exhausted before retry');
+        break;
+      }
+
       const startTime = Date.now();
       try {
         // Task 7 logging: Request start, selected model, api version
-        console.log(`[GEMINI Request] Starting generation request. Model: ${model}, API Version: ${apiVersion} (Attempt ${retries + 1}/${maxRetries + 1})`);
+        console.log(`[GEMINI Request] Starting generation request. Model: ${model}, API Version: ${apiVersion} (Attempt ${retries + 1}/${budget.maxRetriesPerModel + 1})`);
         
         const requestConfig = {
           temperature:      0.7,
@@ -207,7 +273,8 @@ const generateGeminiText = async ({ contents, config = {} }) => {
           config: requestConfig,
         });
 
-        const response = await callWithTimeout(responsePromise, 30000);
+        const requestTimeoutMs = Math.min(budget.perRequestTimeoutMs, remainingBeforeRequest);
+        const response = await callWithTimeout(responsePromise, requestTimeoutMs);
         const duration = Date.now() - startTime;
 
         // Task 7 logging: Request success
@@ -229,8 +296,12 @@ const generateGeminiText = async ({ contents, config = {} }) => {
 
         lastError = err;
 
-        if (isRetriableError(err) && retries < maxRetries) {
-          const waitTime = backoffSchedule[retries];
+        if (isRetriableError(err) && retries < budget.maxRetriesPerModel) {
+          const waitTime = budget.backoffScheduleMs[retries] ?? 500;
+          if (waitTime >= getRemainingMs()) {
+            console.warn('[GEMINI] Skipping retry backoff because execution budget is nearly exhausted');
+            break;
+          }
           console.log(`[GEMINI] Retriable error detected. Waiting ${waitTime}ms before retry...`);
           await delay(waitTime);
           retries++;
@@ -241,7 +312,7 @@ const generateGeminiText = async ({ contents, config = {} }) => {
     }
   }
 
-  throw cleanGeminiError(lastError);
+  throw cleanGeminiError(lastError || createTimeoutError());
 };
 
 const testGeminiConnectivity = async () => {
@@ -617,7 +688,7 @@ The student's name is ${userName || 'Student'}.
 
   if (stats && (stats.totalSessions > 0 || stats.subjectProgress.length > 0)) {
     const activeSubsStr = stats.subjectProgress.map(sp => 
-      `${sp.name} (${sp.completedChapters}/${sp.totalChapters} chapters, ${sp.studyHours}h)`
+      `${sp.name} (${sp.completedChapters}/${sp.totalChapters} chapters, ${sp.totalActualHours}h)`
     ).join(', ');
 
     const currentStreakVal = streakStats && streakStats.currentStreak !== undefined ? streakStats.currentStreak : stats.streak;

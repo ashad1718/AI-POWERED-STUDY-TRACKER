@@ -19,6 +19,7 @@ exports.createSession = asyncHandler(async (req, res) => {
   }
 
   let resolvedSubject = subject;
+  let resolvedSubjectId = subjectId || null;
   let resolvedChapter = '';
   let selectedSubject = null;
   let selectedChapter = null;
@@ -40,22 +41,43 @@ exports.createSession = asyncHandler(async (req, res) => {
     if (!selectedChapter) {
       throw new AppError('Chapter not found or does not belong to you.', 404, 'NOT_FOUND');
     }
-    if (selectedSubject && selectedChapter.subjectId !== selectedSubject.id) {
-      throw new AppError('Chapter does not belong to the selected subject.', 400, 'INVALID_RELATIONSHIP');
+    if (selectedSubject) {
+      if (selectedChapter.subjectId !== selectedSubject.id) {
+        throw new AppError('Chapter does not belong to the selected subject.', 400, 'INVALID_RELATIONSHIP');
+      }
+    } else {
+      // Chapter supplied without subjectId: resolve and verify its owned, non-deleted parent subject.
+      selectedSubject = await prisma.subject.findFirst({
+        where: { id: selectedChapter.subjectId, userId: req.user.id, isDeleted: false },
+      });
+      if (!selectedSubject) {
+        throw new AppError('Associated subject not found or does not belong to you.', 404, 'NOT_FOUND');
+      }
+      resolvedSubjectId = selectedSubject.id;
+      resolvedSubject = selectedSubject.name;
     }
     resolvedChapter = selectedChapter.name;
   }
 
-  const session = await prisma.session.create({
-    data: {
-      userId:    req.user.id,
-      subject:   resolvedSubject || 'General Study',
-      subjectId: subjectId || null,
-      chapterId: chapterId || null,
-      chapter:   resolvedChapter,
-      duration:  Number(duration),
-      date,
-    },
+  const session = await prisma.$transaction(async (tx) => {
+    const created = await tx.session.create({
+      data: {
+        userId:    req.user.id,
+        subject:   resolvedSubject || 'General Study',
+        subjectId: resolvedSubjectId,
+        chapterId: chapterId || null,
+        chapter:   resolvedChapter,
+        duration:  Number(duration),
+        date,
+      },
+    });
+
+    // Re-evaluate chapter auto-completion atomically with session creation
+    if (resolvedSubjectId && chapterId) {
+      await checkAndUpdateChapterAutoCompletion(req.user.id, resolvedSubjectId, chapterId, tx);
+    }
+
+    return created;
   });
 
   console.log('[SESSION] Created');
@@ -64,14 +86,12 @@ exports.createSession = asyncHandler(async (req, res) => {
     console.log('[SESSION] Chapter linked');
   }
 
-  // Re-evaluate chapter auto-completion status
-  if (subjectId && chapterId) {
-    await checkAndUpdateChapterAutoCompletion(req.user.id, subjectId, chapterId);
+  if (resolvedSubjectId && chapterId) {
     console.log('[SESSION] Progress updated');
   }
 
-  // Check and unlock achievements asynchronously (don't block response)
-  checkAndUnlockAchievements(req.user.id);
+  // Await achievement writes after commit so Vercel serverless does not abandon them.
+  await checkAndUnlockAchievements(req.user.id);
 
   res.status(201).json({
     success: true,
@@ -141,14 +161,16 @@ exports.deleteSession = asyncHandler(async (req, res) => {
 
   const { subjectId, chapterId } = session;
 
-  await prisma.session.delete({
-    where: { id: req.params.id },
-  });
+  await prisma.$transaction(async (tx) => {
+    await tx.session.delete({
+      where: { id: req.params.id },
+    });
 
-  // Re-evaluate chapter auto-completion status after deletion
-  if (subjectId && chapterId) {
-    await checkAndUpdateChapterAutoCompletion(req.user.id, subjectId, chapterId);
-  }
+    // Re-evaluate chapter auto-completion atomically after deletion
+    if (subjectId && chapterId) {
+      await checkAndUpdateChapterAutoCompletion(req.user.id, subjectId, chapterId, tx);
+    }
+  });
 
   res.status(204).send();
 });

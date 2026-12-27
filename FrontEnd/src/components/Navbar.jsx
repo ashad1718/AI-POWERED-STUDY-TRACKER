@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
-import { Brain, Menu, X, ArrowRight, User } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+import { Brain, Menu, X, ArrowRight } from 'lucide-react';
 import { useMagnetic } from '../hooks/useMagnetic';
 import gsap from 'gsap';
 import { useGSAP } from '@gsap/react';
@@ -9,7 +9,6 @@ import ThemeToggle from './ThemeToggle';
 const Navbar = ({ isLoggedIn, handleLogout, user }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-  const navigate = useNavigate();
   const location = useLocation();
   const navRef = useRef(null);
 
@@ -35,18 +34,6 @@ const Navbar = ({ isLoggedIn, handleLogout, user }) => {
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
-
-  const handleNavClick = (anchorId) => {
-    setIsOpen(false);
-    if (location.pathname !== '/') {
-      navigate('/', { state: { scrollTo: anchorId } });
-    } else {
-      const element = document.getElementById(anchorId);
-      if (element) {
-        element.scrollIntoView({ behavior: 'smooth' });
-      }
-    }
-  };
 
   return (
     <nav 
@@ -191,6 +178,8 @@ const Navbar = ({ isLoggedIn, handleLogout, user }) => {
             <ThemeToggle />
             <button 
               onClick={() => setIsOpen(!isOpen)} 
+              aria-label={isOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={isOpen}
               className="text-text-secondary hover:text-text-primary p-2 rounded-lg focus:outline-none"
             >
               {isOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}

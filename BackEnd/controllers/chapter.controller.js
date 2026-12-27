@@ -22,21 +22,23 @@ exports.getChapters = asyncHandler(async (req, res) => {
   });
 
   const chapterIds = chapters.map(c => c.id);
-  
-  // Aggregate session counts and total durations for these chapters
-  const sessionStats = await prisma.session.groupBy({
-    by: ['chapterId'],
-    where: {
-      userId: req.user.id,
-      chapterId: { in: chapterIds },
-    },
-    _count: {
-      _all: true,
-    },
-    _sum: {
-      duration: true,
-    },
-  });
+
+  // Skip the aggregation query when the user has no chapters (avoids empty IN ()).
+  const sessionStats = chapterIds.length > 0
+    ? await prisma.session.groupBy({
+        by: ['chapterId'],
+        where: {
+          userId: req.user.id,
+          chapterId: { in: chapterIds },
+        },
+        _count: {
+          _all: true,
+        },
+        _sum: {
+          duration: true,
+        },
+      })
+    : [];
 
   const statsMap = {};
   sessionStats.forEach(stat => {
@@ -125,13 +127,10 @@ exports.createChapter = asyncHandler(async (req, res) => {
     },
   });
 
-  // Re-evaluate auto-completion in case there are already sessions
-  await checkAndUpdateChapterAutoCompletion(req.user.id, subjectId, chapter.id);
-
-  // Fetch the final state of the chapter
-  const finalChapter = await prisma.chapter.findUnique({
-    where: { id: chapter.id },
-  });
+  // Re-evaluate auto-completion in case there are already sessions; reuse the
+  // returned chapter directly instead of issuing a redundant findUnique read.
+  const completionResult = await checkAndUpdateChapterAutoCompletion(req.user.id, subjectId, chapter.id);
+  const finalChapter = completionResult || chapter;
 
   const formattedChapter = {
     ...finalChapter,
@@ -146,14 +145,11 @@ exports.createChapter = asyncHandler(async (req, res) => {
 
 // ─── PUT /api/v1/chapters/:id ─────────────────────────────────────────────────
 exports.updateChapter = asyncHandler(async (req, res) => {
-  const chapter = await prisma.chapter.findUnique({
-    where: { id: req.params.id },
+  const chapter = await prisma.chapter.findFirst({
+    where: { id: req.params.id, userId: req.user.id, isDeleted: false },
   });
 
   if (!chapter) throw new AppError('Chapter not found.', 404, 'NOT_FOUND');
-  if (chapter.userId !== req.user.id) {
-    throw new AppError('You do not have permission to modify this chapter.', 403, 'FORBIDDEN');
-  }
 
   const { name, completed, completedMethod, order, estimatedTime } = req.body;
 
@@ -186,13 +182,9 @@ exports.updateChapter = asyncHandler(async (req, res) => {
     data: dataToUpdate,
   });
 
-  // Re-evaluate auto-completion status
-  await checkAndUpdateChapterAutoCompletion(req.user.id, updatedChapter.subjectId, updatedChapter.id);
-
-  // Fetch final chapter state
-  const finalChapter = await prisma.chapter.findUnique({
-    where: { id: updatedChapter.id },
-  });
+  // Re-evaluate auto-completion status; reuse the returned chapter directly.
+  const completionResult = await checkAndUpdateChapterAutoCompletion(req.user.id, updatedChapter.subjectId, updatedChapter.id);
+  const finalChapter = completionResult || updatedChapter;
 
   const formattedChapter = {
     ...finalChapter,
@@ -207,18 +199,15 @@ exports.updateChapter = asyncHandler(async (req, res) => {
 
 // ─── DELETE /api/v1/chapters/:id ──────────────────────────────────────────────
 exports.deleteChapter = asyncHandler(async (req, res) => {
-  const chapter = await prisma.chapter.findUnique({
-    where: { id: req.params.id },
+  const chapter = await prisma.chapter.findFirst({
+    where: { id: req.params.id, userId: req.user.id, isDeleted: false },
   });
 
   if (!chapter) throw new AppError('Chapter not found.', 404, 'NOT_FOUND');
-  if (chapter.userId !== req.user.id) {
-    throw new AppError('You do not have permission to delete this chapter.', 403, 'FORBIDDEN');
-  }
 
   // Soft delete chapter
   await prisma.chapter.update({
-    where: { id: req.params.id },
+    where: { id: chapter.id },
     data: { isDeleted: true },
   });
 

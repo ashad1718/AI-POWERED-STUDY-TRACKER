@@ -1,6 +1,7 @@
 'use strict';
 
 const { prisma } = require('../config/prisma');
+const { ACHIEVEMENT_DEFINITIONS } = require('../config/achievements');
 const { calculateStreakStats } = require('./streak.service');
 
 /**
@@ -23,7 +24,7 @@ const checkAndUnlockAchievements = async (userId) => {
     const toUnlock = [];
 
     // If everything is already unlocked, exit early
-    if (earnedSlugs.size === 10) return;
+    if (earnedSlugs.size >= ACHIEVEMENT_DEFINITIONS.length) return;
 
     // 2. Fetch sessions if we need them for any check
     let sessions = null;
@@ -40,6 +41,7 @@ const checkAndUnlockAchievements = async (userId) => {
     if (needsSessions) {
       sessions = await prisma.session.findMany({
         where: { userId },
+        select: { date: true, duration: true },
       });
     }
 
@@ -48,39 +50,42 @@ const checkAndUnlockAchievements = async (userId) => {
       toUnlock.push('first-session');
     }
 
-    // Check 2: first-chapter-completed
-    if (!earnedSlugs.has('first-chapter-completed')) {
-      const completedChaptersCount = await prisma.chapter.count({
-        where: {
-          userId,
-          completed: true,
-          isDeleted: false,
-        },
-      });
-      if (completedChaptersCount >= 1) {
-        toUnlock.push('first-chapter-completed');
-      }
-    }
-
-    // Check 3: first-subject-completed & Check 9: completed-semester
+    // Check 2, 3 & 9: chapter/subject/semester completion
+    const needsFirstChapter = !earnedSlugs.has('first-chapter-completed');
     const needsSubjectsOrChapters = [
       'first-subject-completed',
       'completed-semester'
     ].some(slug => !earnedSlugs.has(slug));
 
     if (needsSubjectsOrChapters) {
-      const subjects = await prisma.subject.findMany({
-        where: { userId, isDeleted: false },
-      });
-      const chapters = await prisma.chapter.findMany({
-        where: { userId, isDeleted: false },
+      const [subjects, chapters] = await Promise.all([
+        prisma.subject.findMany({
+          where: { userId, isDeleted: false },
+          select: { id: true, active: true, isArchived: true },
+        }),
+        prisma.chapter.findMany({
+          where: { userId, isDeleted: false },
+          select: { subjectId: true, completed: true },
+        }),
+      ]);
+
+      // Derive first-chapter completion without an extra chapter.count round-trip.
+      if (needsFirstChapter && chapters.some((c) => c.completed)) {
+        toUnlock.push('first-chapter-completed');
+      }
+
+      const chaptersBySubject = new Map();
+      chapters.forEach((chapter) => {
+        const list = chaptersBySubject.get(chapter.subjectId) || [];
+        list.push(chapter);
+        chaptersBySubject.set(chapter.subjectId, list);
       });
 
       // Check 3: first-subject-completed
       if (!earnedSlugs.has('first-subject-completed')) {
         let hasCompletedSubject = false;
         for (const sub of subjects) {
-          const subChaps = chapters.filter(c => c.subjectId === sub.id);
+          const subChaps = chaptersBySubject.get(sub.id) || [];
           if (subChaps.length > 0 && subChaps.every(c => c.completed)) {
             hasCompletedSubject = true;
             break;
@@ -103,6 +108,17 @@ const checkAndUnlockAchievements = async (userId) => {
             toUnlock.push('completed-semester');
           }
         }
+      }
+    } else if (needsFirstChapter) {
+      const completedChaptersCount = await prisma.chapter.count({
+        where: {
+          userId,
+          completed: true,
+          isDeleted: false,
+        },
+      });
+      if (completedChaptersCount >= 1) {
+        toUnlock.push('first-chapter-completed');
       }
     }
 
@@ -165,7 +181,8 @@ const checkAndUnlockAchievements = async (userId) => {
       console.log('[ACHIEVEMENTS] New achievements unlocked');
     }
   } catch (err) {
-    console.error('Achievement check failed');
+    const errorName = err?.name || err?.constructor?.name || 'Error';
+    console.error(`[ACHIEVEMENTS] Achievement check failed: ${errorName}`);
   }
 };
 
